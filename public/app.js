@@ -188,13 +188,70 @@ function sendMsg(m) {
   if (game.ws?.readyState === 1) game.ws.send(JSON.stringify(m));
 }
 
+// Game actions carry an increasing number so the server can drop double taps and replays.
+let actionSeq = 0;
+function sendAction(m) {
+  sendMsg({ ...m, a: ++actionSeq });
+}
+
 const NOPE = {
   slow_down: null,
   not_holding: null,
   too_late: "Too late, it slipped!",
   nobody_to_pass_to: "Nobody to pass to right now. Rip or hang on!",
   cant_pass_to_them: "They can't catch it right now. Pick someone else.",
+  powers_off: "Powers are off in this drop.",
+  no_power: "You don't have that power.",
+  already_shielded: "Your shield is already up 🛡️",
+  already_frozen: "One freeze per catch ⏸️",
+  passive: "Second Chance works by itself when you'd get knocked out 💖",
 };
+
+// What each hidden layer does. The server decides; this is just how it looks and sounds.
+const EFFECTS = {
+  normal: { emoji: "🎀", label: "Plain layer", text: "Nothing happened. One more?" },
+  sticky: { emoji: "🍯", label: "STICKY!", text: "−2 seconds", bad: true },
+  slippery: { emoji: "🧈", label: "SLIPPERY!", text: "It slipped out of your hands", bad: true },
+  heavy: { emoji: "🪨", label: "HEAVY!", text: "Next rip is twice as slow", bad: true },
+  golden: { emoji: "✨", label: "GOLDEN!", text: "+3 seconds" },
+  explosive: { emoji: "💥", label: "BOOM!", text: "It blew up in your hands", bad: true },
+  prize: { emoji: "🎉", label: "DIBS!", text: "That was the last layer" },
+};
+
+const POWERS = {
+  shield: { emoji: "🛡️", label: "Shield", text: "Blocks your next bad layer" },
+  speed: { emoji: "⚡", label: "Speed Rip", text: "Rips two layers at once" },
+  freeze: { emoji: "⏸️", label: "Freeze", text: "+3 seconds, once per catch" },
+  second: { emoji: "💖", label: "Second Chance", text: "Saves you once, automatically" },
+};
+
+const PRESENT_TYPES = {
+  normal: { emoji: "🎁", label: "Present", blurb: "Mostly plain layers. A classic." },
+  mystery: { emoji: "❓", label: "Mystery present", blurb: "Anything goes. Every layer is a coin flip." },
+  golden: { emoji: "🌟", label: "Golden present", blurb: "Lots of golden layers. The best prize is inside." },
+  cursed: { emoji: "💀", label: "Cursed present", blurb: "Fewer layers, more bombs. Rip carefully." },
+};
+const typeOf = (t) => PRESENT_TYPES[t?.id ?? t] ?? PRESENT_TYPES.normal;
+
+// Big pop-up message over the map (and over your card while you hold the present).
+function flash(text, kind = "", ms = 1800) {
+  for (const id of ["#mapflash", "#cardflash"]) {
+    const el = $(id);
+    if (!el || (id === "#cardflash" && !flash.mine)) continue;
+    el.replaceChildren(...[].concat(text).map((t) => h("div", { text: t })));
+    el.className = `flash on ${kind}`;
+    clearTimeout(el.timer);
+    el.timer = setTimeout(() => (el.className = "flash"), ms);
+  }
+  flash.mine = false;
+}
+
+function shakeScreen(cls = "jolt") {
+  const app = $("#app");
+  app.classList.remove(cls);
+  void app.offsetWidth;
+  app.classList.add(cls);
+}
 
 function onMessage(m) {
   if (m.t === "room") {
@@ -211,12 +268,13 @@ function onMessage(m) {
       sfx.catch();
       game.catches = (store.get("dibs:catches", 0) || 0) + 1;
       store.set("dibs:catches", game.catches);
-      toast("🎁 You caught it! Rip a layer or yeet it on.");
+      game.timerMax = 0;
+      toast(`${typeOf(pr.type).emoji} You caught it! Rip a layer or yeet it on.`);
     } else if (prev?.holderId === game.pid && pr?.n === prev.n && pr.holderId !== game.pid && !pr.done && !nowOut) {
       sfx.yeet();
     }
     if (nowOut && !wasOut && game.joined) sfx.drop();
-    if (pr && prev && pr.n !== prev.n && !pr.done) sfx.spawn();
+    if (pr && pr.holderId === game.pid) game.timerMax = Math.max(game.timerMax || 0, m.holdMs || 8000, pr.deadlineIn || 0);
     renderRoom();
   } else if (m.t === "welcome") {
     game.joined = true;
@@ -233,6 +291,36 @@ function onMessage(m) {
   } else if (m.t === "prize") {
     saveClaim(m.claim);
     showPrize(m.claim, true);
+  } else if (m.t === "layer") {
+    onLayer(m);
+  } else if (m.t === "dropped") {
+    const mine = m.pid === game.pid;
+    if (m.why === "boom") {
+      sfx.boom();
+      flash(mine ? ["💥 BOOM!", m.saved ? "💖 Second Chance saved you" : "It blew up in your hands. You're out."] : `💥 It blew up on ${m.name}!`, "bad", 2600);
+      if (mine) shakeScreen("boom");
+    } else if (m.saved) {
+      sfx.shield();
+      flash(mine ? ["💖 Second Chance!", "You dropped it but you're still in"] : `💖 ${m.name} got a Second Chance`, "good", 2200);
+    }
+  } else if (m.t === "power") {
+    if (m.pid === game.pid) return;
+    sfx.power();
+    const pw = POWERS[m.id];
+    if (pw) flash(`${pw.emoji} ${m.name} used ${pw.label}`, "power", 1600);
+  } else if (m.t === "earned") {
+    const pw = POWERS[m.id];
+    if (!pw) return;
+    sfx.earned();
+    toast(`${pw.emoji} You earned ${pw.label}! ${m.why === "World Tour" ? "(World Tour bonus)" : "(3 clean passes)"}`, 4000);
+  } else if (m.t === "tour") {
+    sfx.tour();
+    burst(160);
+    flash(["🌍 AROUND THE WORLD!", `Tour #${m.tours} done${game.room?.drop?.powers !== false ? " · everyone online gets a power" : ""} · +3s holds for 30s${m.golden ? " · next present is GOLDEN 🌟" : ""}`], "tour", 4500);
+  } else if (m.t === "spawn") {
+    sfx.spawn();
+    const t = typeOf(m.type);
+    if ((m.type?.id ?? m.type) !== "normal") flash([`${t.emoji} ${t.label.toUpperCase()}!`, t.blurb], m.type?.id ?? m.type, 3000);
   } else if (m.t === "nope") {
     game.pendingPeel = false;
     const text = NOPE[m.error];
@@ -248,9 +336,28 @@ function onMessage(m) {
   }
 }
 
-function buzz() {
+function onLayer(m) {
+  const fx = EFFECTS[m.effect];
+  if (!fx || m.effect === "prize") return;
+  const mine = m.pid === game.pid;
+  if (m.blocked) {
+    sfx.shield();
+    flash.mine = mine;
+    flash(mine ? [`🛡️ BLOCKED ${fx.emoji}`, `Your shield ate the ${fx.label.replace("!", "").toLowerCase()} layer`] : `🛡️ ${m.name}'s shield blocked ${fx.emoji}`, "good", 1800);
+    return;
+  }
+  if (m.effect === "normal") return; // the rip sound already played
+  if (m.effect === "explosive") return; // "dropped" handles the boom
+  sfx[m.effect]?.();
+  flash.mine = mine;
+  flash(mine ? [`${fx.emoji} ${fx.label}`, fx.text] : `${fx.emoji} ${m.name} ripped a ${fx.label.replace("!", "").toLowerCase()} layer`, fx.bad ? "bad" : "good", mine ? 1700 : 1300);
+  if (mine && m.effect === "sticky") shakeScreen();
+  if (mine) buzz(m.effect === "heavy" ? 200 : 80);
+}
+
+function buzz(ms = 120) {
   try {
-    if (navigator.userActivation?.hasBeenActive) navigator.vibrate?.(120);
+    if (navigator.userActivation?.hasBeenActive) navigator.vibrate?.(ms);
   } catch {}
 }
 
@@ -286,6 +393,8 @@ function renderPlay(dropId) {
   const mapwrap = h("div", { class: "mapwrap" },
     s("svg", { id: "map", viewBox: "0 0 960 500", role: "img", "aria-label": "World map showing everyone playing and where the present is" }),
     h("div", { class: "hud", id: "hud" }),
+    h("div", { class: "flash", id: "mapflash", "aria-live": "polite" }),
+    h("div", { class: "worldmeter", id: "worldmeter" }),
     h("div", { class: "maplegend" },
       h("span", {}, h("i", { style: "background:var(--gold)" }), "You"),
       h("span", {}, h("i", { style: "background:var(--blue)" }), "Players"),
@@ -342,10 +451,39 @@ function renderHud() {
   $("#hud").replaceChildren(
     h("span", { class: "chip" }, h("span", { id: "connDot", class: "live-dot" }), h("span", { id: "conn", text: "live" })),
     h("span", { class: "chip", text: `${humans} player${humans === 1 ? "" : "s"}${elves ? ` · ${elves} ${bot.plural}` : ""}${r.watching ? ` · ${r.watching} watching` : ""}` }),
-    pr && !pr.done ? h("span", { class: "chip", text: `🎁 #${pr.n} · ${pr.peeled} layer${pr.peeled === 1 ? "" : "s"} ripped · ${pr.hops} catches` }) : null,
+    pr && !pr.done ? h("span", { class: `chip type-${pr.type?.id ?? "normal"}`, text: `${typeOf(pr.type).emoji} #${pr.n}${pr.type?.id && pr.type.id !== "normal" ? ` ${typeOf(pr.type).label.split(" ")[0]}` : ""} · ${pr.peeled} layer${pr.peeled === 1 ? "" : "s"} ripped · ${pr.hops} catches` }) : null,
     holder ? h("span", { class: "chip", text: `${flag(holder.cc)} ${holder.name} has it` }) : null,
     r.drop.status === "paused" ? h("span", { class: "chip", text: "⏸ paused by host" }) : null,
     r.drop.status === "ended" ? h("span", { class: "chip", text: "🏁 drop ended" }) : null,
+  );
+  renderWorld();
+}
+
+const CONTINENTS = [
+  ["AF", "Africa"],
+  ["EU", "Europe"],
+  ["AS", "Asia"],
+  ["NA", "N. America"],
+  ["SA", "S. America"],
+  ["OC", "Oceania"],
+];
+
+// Around the World: fills as the present crosses countries and continents.
+function renderWorld() {
+  const box = $("#worldmeter");
+  const w = game.room?.world;
+  if (!box || !w) return;
+  const pct = Math.min(100, Math.round((w.points / w.goal) * 100));
+  const boost = Math.ceil((w.boostIn || 0) / 1000);
+  if (!sameSig(box, `${pct}:${w.continents.join()}:${w.tours}:${boost > 0}`)) return;
+  box.title = "Around the World: pass the present across countries and continents. A full meter gives everyone online a power.";
+  box.replaceChildren(
+    h("div", { class: "wm-head" },
+      h("b", { text: "🌍 Around the World" }),
+      h("span", { text: boost > 0 ? "⏱️ +3s holds!" : `${pct}%${w.tours ? ` · tour ${w.tours + 1}` : ""}` }),
+    ),
+    h("div", { class: "wm-bar" }, h("div", { style: `width:${pct}%` })),
+    h("div", { class: "wm-conts" }, CONTINENTS.map(([code, name]) => h("span", { class: w.continents.includes(code) ? "on" : "", title: name, text: code }))),
   );
 }
 
@@ -418,7 +556,8 @@ function renderYou() {
     headline = "🎉 Opened!";
     sub = "Next present drops in a few seconds…";
   }
-  if (!sameSig(box, `watch:${headline}:${self?.streak}:${self?.best}:${self?.city}:${self?.hidden}`)) return;
+  const powersOn = r?.drop?.powers !== false;
+  if (!sameSig(box, `watch:${headline}:${self?.streak}:${self?.best}:${self?.city}:${self?.hidden}:${JSON.stringify(self?.powers)}:${self?.shield}:${powersOn}`)) return;
   box.className = "card";
   box.replaceChildren(
     h("p", { class: "status-big", text: headline }),
@@ -428,6 +567,8 @@ function renderYou() {
       h("span", { class: "chip", text: `🔥 streak ${self?.streak ?? 0}` }),
       h("span", { class: "chip", text: `🏆 best ${self?.best ?? 0}` }),
     ),
+    powersOn ? powerBar(self, null) : null,
+    powersOn && !heldCount(self) ? h("p", { class: "small muted", style: "margin:6px 0 0", text: "Make 3 clean passes in a row to earn a power." }) : null,
     hideToggle(),
     h("p", { class: "small muted", style: "margin:10px 0 0" }, "Not you? ", h("button", { class: "linkish", type: "button", onclick: () => {
       store.set("dibs:name", null);
@@ -444,23 +585,32 @@ function sameSig(box, sig) {
 }
 
 function renderHolding(box, pr) {
-  box.className = "card holding";
   const r = game.room;
   const others = r.players.filter((p) => p.pid !== game.pid && !p.out && p.pid !== pr.prevHolderId);
   const mine = me();
   const dist = (p) => (mine ? (p.lat - mine.lat) ** 2 + (p.lon - mine.lon) ** 2 : 0);
   others.sort((a, b) => (a.elf === b.elf ? dist(a) - dist(b) : a.elf ? 1 : -1));
   const targets = others.slice(0, 6);
-  if (!sameSig(box, `hold:${pr.n}:${pr.hops}:${pr.peeled}:${targets.map((t) => t.pid).join(",")}`)) return;
+  const type = typeOf(pr.type);
+  const typeId = pr.type?.id ?? "normal";
+  const powersOn = r.drop.powers !== false;
+  if (!box.classList.contains("holding")) box.dataset.sig = "";
+  if (!sameSig(box, `hold:${pr.n}:${pr.hops}:${pr.peeled}:${targets.map((t) => t.pid).join(",")}:${JSON.stringify(mine?.powers)}:${mine?.shield}:${pr.frozeThisHold}`)) return;
 
+  box.className = `card holding present-${typeId}`;
   box.replaceChildren(
+    $("#cardflash") ?? h("div", { class: "flash", id: "cardflash", "aria-live": "assertive" }),
     h("div", { class: "holdtop" },
-      h("span", { class: "bigpresent", id: "bigpresent", text: "🎁" }),
+      h("span", { class: "bigpresent", id: "bigpresent", text: type.emoji }),
       h("div", {},
-        h("p", { class: "status-big", text: "IT'S YOURS!" }),
+        h("p", { class: "status-big", text: typeId === "normal" ? "IT'S YOURS!" : `${type.label.toUpperCase()}!` }),
         h("p", { class: "muted small", style: "margin:0", text: `${pr.peeled} layer${pr.peeled === 1 ? "" : "s"} ripped. How many left? Nobody knows.` }),
+        mine?.shield ? h("span", { class: "shieldtag", text: "🛡️ Shield up" }) : null,
       ),
     ),
+    pr.revealed?.length
+      ? h("div", { class: "revealed", title: "Layers ripped so far" }, pr.revealed.slice(-12).map((e) => h("span", { class: `lay lay-${e}`, title: EFFECTS[e]?.label ?? e, text: EFFECTS[e]?.emoji ?? "🎀" })))
+      : null,
     (store.get("dibs:catches", 0) || 0) <= 2
       ? h("div", { class: "coach" },
           h("b", { text: "First catch? Here's the deal:" }),
@@ -474,12 +624,69 @@ function renderHolding(box, pr) {
     h("div", { class: "timer", id: "timer" }, h("div", { id: "timerFill" })),
     h("div", { class: "timerlabel" }, h("span", { id: "timerText", text: "" }), h("span", { text: "then you drop it" })),
     h("button", { class: "rip", id: "ripBtn", type: "button", onclick: rip }, h("div", { class: "fill", id: "ripFill" }), h("span", { text: "RIP A LAYER 🎀" })),
+    powersOn ? powerBar(mine, pr) : null,
     h("button", { class: "btn btn-go yeet", type: "button", onclick: () => yeet("random") }, "YEET IT 🚀"),
     targets.length ? h("div", { class: "targets" }, targets.map((p) =>
       h("button", { class: `target${p.elf ? " elf" : ""}`, type: "button", onclick: () => yeet(p.pid) }, `${flag(p.cc)} ${p.name}`, h("small", { text: `${p.city}${p.elf ? ` · ${botInfo().label.toLowerCase()}` : ""}` })),
     )) : null,
-    h("p", { class: "keys" }, h("kbd", { text: "Space" }), " rip  ·  ", h("kbd", { text: "Enter" }), " yeet to random"),
+    h("p", { class: "keys" }, h("kbd", { text: "Space" }), " rip  ·  ", h("kbd", { text: "Enter" }), " yeet to random", powersOn && heldCount(mine) ? ["  ·  ", h("kbd", { text: "1" }), h("kbd", { text: "2" }), h("kbd", { text: "3" }), " shield, speed, freeze"] : null),
   );
+}
+
+const heldCount = (p) => (p?.powers ? Object.values(p.powers).reduce((a, b) => a + b, 0) : 0);
+
+// Your powers. While holding, Shield / Speed Rip / Freeze are buttons; Second Chance is automatic.
+function powerBar(self, pr) {
+  const pw = self?.powers;
+  if (!pw) return null;
+  const holding = !!pr;
+  const items = Object.entries(POWERS).filter(([id]) => pw[id] > 0);
+  if (!items.length) return holding ? null : h("div", { class: "powers empty" }, h("span", { class: "small muted", text: "Powers: none yet" }));
+  return h("div", { class: "powers" }, items.map(([id, p]) => {
+    const n = pw[id];
+    const why =
+      id === "second" ? "Automatic" :
+      !holding ? "Use while holding" :
+      id === "shield" && self.shield ? "Already up" :
+      id === "freeze" && pr.frozeThisHold ? "Used this catch" : null;
+    return h("button", {
+      class: `power power-${id}`,
+      type: "button",
+      disabled: !holding || !!why,
+      "data-why": why,
+      title: `${p.label}: ${p.text}`,
+      onclick: () => usePower(id),
+    }, h("span", { class: "pe", text: p.emoji }), h("span", { class: "pl" }, h("b", { text: `${p.label}${n > 1 ? ` ×${n}` : ""}` }), h("small", { text: why ?? p.text })));
+  }));
+}
+
+function usePower(id) {
+  const pr = game.room?.present;
+  if (!pr || pr.holderId !== game.pid) return;
+  const self = me();
+  if (!(self?.powers?.[id] > 0)) return toast(NOPE.no_power);
+  if (id === "shield" && self.shield) return toast(NOPE.already_shielded);
+  if (id === "freeze" && pr.frozeThisHold) return toast(NOPE.already_frozen);
+  if (id === "speed") {
+    if (game.pendingPeel) return;
+    if (performance.now() < game.recvAt + (pr.peelIn ?? 0) - 60) return toast("Wait for the rip bar to fill ⚡");
+    game.pendingPeel = true;
+    sfx.rip();
+    setTimeout(() => sfx.rip(), 90);
+    popPresent();
+  } else {
+    sfx[id === "shield" ? "shield" : "power"]();
+    flash.mine = true;
+    flash(id === "shield" ? ["🛡️ Shield up", "Your next bad layer is blocked"] : ["⏸️ Time frozen", "+3 seconds"], "good", 1400);
+  }
+  sendAction({ t: "power", id });
+}
+
+function popPresent() {
+  const bp = $("#bigpresent");
+  bp?.classList.remove("pop");
+  void bp?.offsetWidth;
+  bp?.classList.add("pop");
 }
 
 function rip() {
@@ -489,16 +696,14 @@ function rip() {
   if (performance.now() < readyAt - 60) return;
   game.pendingPeel = true;
   sfx.rip();
-  $("#bigpresent")?.classList.remove("pop");
-  void $("#bigpresent")?.offsetWidth;
-  $("#bigpresent")?.classList.add("pop");
-  sendMsg({ t: "peel" });
+  popPresent();
+  sendAction({ t: "peel" });
 }
 
 function yeet(to) {
   const pr = game.room?.present;
   if (!pr || pr.holderId !== game.pid) return;
-  sendMsg({ t: "pass", to });
+  sendAction({ t: "pass", to });
 }
 
 document.addEventListener("keydown", (e) => {
@@ -511,6 +716,8 @@ document.addEventListener("keydown", (e) => {
   } else if (e.key === "Enter") {
     e.preventDefault();
     yeet("random");
+  } else if (["1", "2", "3"].includes(e.key) && game.room?.drop?.powers !== false) {
+    usePower(["shield", "speed", "freeze"][Number(e.key) - 1]);
   }
 });
 
@@ -522,19 +729,25 @@ function loop() {
     if (pr && pr.holderId === game.pid && !pr.done) {
       const elapsed = performance.now() - game.recvAt;
       const left = Math.max(0, (pr.deadlineIn ?? 0) - elapsed);
-      const frac = left / (r.holdMs || 8000);
+      const frac = Math.min(1, left / Math.max(game.timerMax || 0, r.holdMs || 8000));
       const fill = $("#timerFill");
       if (fill) fill.style.transform = `scaleX(${frac})`;
       $("#timer")?.classList.toggle("danger", left < 2500);
+      $("#you")?.classList.toggle("panic", left < 2000);
       const tt = $("#timerText");
       if (tt) tt.textContent = `${(left / 1000).toFixed(1)}s left`;
       const bp = $("#bigpresent");
       if (bp) bp.className = `bigpresent ${left < 2000 ? "shake-3" : left < 4500 ? "shake-2" : "shake-1"}${bp.classList.contains("pop") ? " pop" : ""}`;
       const peelLeft = Math.max(0, (pr.peelIn ?? 0) - elapsed);
       const rf = $("#ripFill");
-      if (rf) rf.style.transform = `scaleX(${game.pendingPeel ? 1 : peelLeft / (r.peelMs || 1300)})`;
+      if (rf) rf.style.transform = `scaleX(${game.pendingPeel ? 1 : Math.min(1, peelLeft / (pr.peelMs || r.peelMs || 1300))})`;
       const rb = $("#ripBtn");
-      if (rb) rb.disabled = game.pendingPeel || peelLeft > 60;
+      if (rb) {
+        rb.disabled = game.pendingPeel || peelLeft > 60;
+        rb.classList.toggle("heavy", (pr.peelMs || 0) > (r.peelMs || 1300));
+      }
+      const sp = $(".power-speed");
+      if (sp && !sp.dataset.why) sp.disabled = game.pendingPeel || peelLeft > 60;
       // Ticking clock in the last 2.5 seconds, faster at the end.
       const step = left < 1200 ? 250 : 500;
       const slot = Math.floor(left / step);
@@ -543,6 +756,7 @@ function loop() {
         sfx.tick(left < 1200);
       }
     }
+    else $("#you")?.classList.remove("panic");
     animatePresent();
     game.raf = requestAnimationFrame(tick);
   };
@@ -565,7 +779,7 @@ function renderDropInfo() {
   box.replaceChildren(
     h("h3", { text: `🎁 ${d.title}` }),
     h("p", { class: "muted small", style: "margin:0 0 8px", text: `Hosted by ${d.host} · ${d.prizesLeft ?? 0} prize${d.prizesLeft === 1 ? "" : "s"} left${d.elves ? ` · ${botInfo().plural} help, but never win` : ""}` }),
-    d.upcoming?.length ? h("ul", { class: "prizelist" }, d.upcoming.map((l) => h("li", { text: l }))) : null,
+    d.upcoming?.length ? h("ul", { class: "prizelist" }, d.upcoming.map((l, i) => h("li", { title: typeOf(d.upcomingTypes?.[i]).label, text: `${typeOf(d.upcomingTypes?.[i]).emoji} ${l}` }))) : null,
   );
 }
 
@@ -671,6 +885,10 @@ function drawPlayers() {
     return;
   }
   m.gPresent.style.display = "";
+  const tid = pr.type?.id ?? "normal";
+  m.gPresent.setAttribute("class", `present-mark mark-${tid}`);
+  const em = m.gPresent.querySelector("text");
+  if (em && em.textContent !== typeOf(tid).emoji) em.textContent = typeOf(tid).emoji;
   const key = `${pr.n}:${pr.hops}:${pr.done}`;
   if (m.key === key) return;
   m.key = key;
@@ -832,7 +1050,7 @@ async function loadAdmin(action) {
         data.status !== "ended" ? h("button", { class: "btn", type: "button", onclick: () => confirm("End this drop now? Unopened prizes stay unclaimed.") && loadAdmin("end") }, "🏁 End drop") : null,
         h("button", { class: "btn", type: "button", onclick: () => loadAdmin() }, "↻"),
       ),
-      h("ul", { class: "winners" }, data.prizes.map((p) => h("li", {}, h("span", { text: `${p.claimed ? "✅" : "🎁"} ${p.label}` }), h("span", { text: p.claimed ? "claimed" : "waiting" })))),
+      h("ul", { class: "winners" }, data.prizes.map((p) => h("li", {}, h("span", { text: `${p.claimed ? "✅" : typeOf(p.presentType).emoji} ${p.label}` }), h("span", { text: p.claimed ? "claimed" : "waiting" })))),
     );
   } catch (e) {
     box.replaceChildren(h("h3", { text: "🔑 Host controls" }), h("p", { class: "err", text: e.message === "Wrong host key." ? "That host link isn't right. Use the exact link you got when you made the drop." : "Couldn't load host controls." }));
@@ -855,6 +1073,7 @@ function renderHost() {
   const title = h("input", { type: "text", maxlength: "60", placeholder: "Holiday giveaway for our community" });
   const host = h("input", { type: "text", maxlength: "24", placeholder: "Your name or brand" });
   const elves = h("input", { type: "checkbox", checked: true });
+  const powers = h("input", { type: "checkbox", checked: true });
   let theme = new Date().getUTCMonth() === 11 ? "holiday" : "classic";
   const THEME_CARDS = [
     ["holiday", "🧝", "Holiday", "Elves, snow, red and gold"],
@@ -874,6 +1093,16 @@ function renderHost() {
   const addRow = (preset = {}) => {
     const type = h("select", {}, TYPES.map(([v, l]) => h("option", { value: v, text: l, selected: preset.type === v })));
     const label = h("input", { type: "text", maxlength: "60", placeholder: "What players see, e.g. $10 gift card", value: preset.label || "" });
+    let ptype = preset.presentType || "normal";
+    const typePick = h("div", { class: "typepick", role: "radiogroup", "aria-label": "Present type" });
+    const typeHelp = h("small", {});
+    const drawType = () => {
+      typePick.replaceChildren(...Object.entries(PRESENT_TYPES).map(([id, t]) =>
+        h("button", { type: "button", role: "radio", "aria-checked": String(ptype === id), class: ptype === id ? "on" : "", title: t.blurb, onclick: () => ((ptype = id), drawType()) },
+          h("span", { text: t.emoji }), id === "normal" ? "Normal" : t.label.split(" ")[0])));
+      typeHelp.textContent = PRESENT_TYPES[ptype].blurb;
+    };
+    drawType();
     const fields = h("div", {});
     const row = h("div", { class: "prizerow" });
     const draw = () => {
@@ -892,9 +1121,10 @@ function renderHost() {
       h("div", { class: "head" }, h("span", { class: "num" }), h("button", { class: "linkish", type: "button", onclick: () => (row.remove(), renumber()) }, "remove")),
       h("div", { class: "row2" }, field("Type", type), field("Prize name", label)),
       fields,
+      h("div", { class: "field" }, h("span", { text: "Wrapped as" }), typePick, typeHelp),
     );
     row.read = () => {
-      const out = { type: type.value, label: label.value };
+      const out = { type: type.value, label: label.value, presentType: ptype };
       for (const el of fields.querySelectorAll("[data-k]")) out[el.dataset.k] = el.value;
       return out;
     };
@@ -921,7 +1151,7 @@ function renderHost() {
     const btn = e.submitter;
     if (btn) btn.disabled = true;
     try {
-      const res = await fetch("/api/drops", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ title: title.value, host: host.value, elves: elves.checked, theme, prizes }) });
+      const res = await fetch("/api/drops", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ title: title.value, host: host.value, elves: elves.checked, powers: powers.checked, theme, prizes }) });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Something went wrong.");
       const play = `${location.origin}/d/${data.id}`;
@@ -956,6 +1186,7 @@ function renderHost() {
         field("Hosted by", host),
         h("span", { class: "field" }, h("span", { text: "Theme" }), themePicker),
         h("label", { class: "check" }, elves, h("span", {}, "Bring the bots", h("br"), h("small", { class: "muted", text: "Themed bots that keep the present moving when few people are online. They're labelled as bots and never win a real prize." }))),
+        h("label", { class: "check" }, powers, h("span", {}, "Powers on", h("br"), h("small", { class: "muted", text: "Players earn Shield, Speed Rip, Freeze and Second Chance by passing well. Nobody can buy them." }))),
       ),
       h("div", { class: "card" }, h("h3", { text: "Presents" }), rows, h("button", { class: "btn", type: "button", onclick: () => addRow() }, "+ Add a present")),
     ),
@@ -1001,6 +1232,18 @@ function renderHow() {
         h("li", { text: "Run out of time and you drop it: you're out until the next present, and your streak resets." }),
       ),
       h("p", { text: "So every catch is a gamble: rip one more layer and maybe win, or yeet it now and stay safe." }),
+      h("h2", { text: "Every layer is a surprise" }),
+      h("p", { text: "Layers are hidden until you rip them. The server picks them, so nobody can peek." }),
+      h("ul", {}, Object.entries(EFFECTS).filter(([id]) => id !== "prize").map(([, e]) => h("li", {}, h("b", { text: `${e.emoji} ${e.label.replace("!", "")}: ` }), e.text))),
+      h("p", { text: "Bombs never sit in the first two layers, and every present has a cap on how many it can hide." }),
+      h("h2", { text: "Four kinds of present" }),
+      h("p", { text: "You can see what kind of present it is before you touch it. Hosts choose one for each prize." }),
+      h("ul", {}, Object.values(PRESENT_TYPES).map((t) => h("li", {}, h("b", { text: `${t.emoji} ${t.label}: ` }), t.blurb))),
+      h("h2", { text: "Powers" }),
+      h("p", { text: "Make 3 clean passes in a row and you earn a random power (you can hold 2). They can't be bought, and the server checks every use." }),
+      h("ul", {}, Object.values(POWERS).map((p) => h("li", {}, h("b", { text: `${p.emoji} ${p.label}: ` }), p.text))),
+      h("h2", { text: "🌍 Around the World" }),
+      h("p", { text: "Every time the present crosses into a new continent, country or city, the meter fills. Fill it and the whole room gets a World Tour: a free power for everyone online and 3 extra seconds on every catch for 30 seconds. In the demo, the next present is Golden. It never decides who wins; it just makes the round better for everyone. It only uses country and city, never exact locations, and hidden players don't count." }),
       h("h2", { text: "Hosting a drop" }),
       h("p", { text: "Anyone can host a drop: a brand giving codes to its community, a creator giving away vouchers, a team doing a holiday swap. Load redeem codes, gift cards (code and PIN), voucher links or messages, then share the link. Prizes stay on the server until someone wins, and each one goes to exactly one person." }),
       h("h2", { text: "Why it runs on Netlify Server" }),

@@ -107,7 +107,7 @@ export async function handleHttp(req, res) {
     const d = room.drop;
     return json(res, 200, {
       ...publicDrop(room),
-      prizes: d.prizes.map((p) => ({ label: p.label, type: p.type, claimed: !!p.claimedBy, claimedAt: p.claimedAt ?? null })),
+      prizes: d.prizes.map((p) => ({ label: p.label, type: p.type, presentType: p.presentType ?? "normal", claimed: !!p.claimedBy, claimedAt: p.claimedAt ?? null })),
       winners: d.winners ?? [],
     });
   }

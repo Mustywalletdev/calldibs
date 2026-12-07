@@ -128,3 +128,43 @@ test("themes and hide my city", async () => {
   assert.ok(await a.until((c) => { const me = c.room.players.find((p) => p.pid === c.pid); return me && me.city !== "Somewhere on Earth"; }), "city back");
   a.ws.close();
 });
+
+test("over the wire: replayed actions ignored, bad powers refused, present types shown, two drops at once", async () => {
+  const make = async (presentType) => {
+    const res = await fetch(`${base}/api/drops`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ title: "Wire test", host: "Tester", elves: false, prizes: [{ type: "code", label: "Big one", code: "WIRE-1", presentType }, { type: "message", label: "Second", message: "hi", presentType: "normal" }] }),
+    });
+    assert.equal(res.status, 201);
+    return (await res.json()).id;
+  };
+  const d1 = await make("golden");
+  const d2 = await make("cursed");
+  const a = client(d1, "Ada");
+  const b = client(d1, "Bo");
+  const c = client(d2, "Cy");
+  await Promise.all([a.ready, b.ready, c.ready]);
+  assert.ok(await a.until((x) => x.room.present && x.room.players.length === 2));
+  assert.equal(a.room.present.type.id, "golden", "players see the present type");
+  assert.deepEqual(a.room.drop.upcomingTypes, ["golden", "normal"]);
+  assert.equal(a.room.drop.powers, true);
+  assert.ok(await c.until((x) => x.room.present?.type.id === "cursed"), "the other drop has its own present");
+
+  const holder = [a, b].find((x) => x.room.present.holderId === x.pid) ?? (await a.until((x) => x.room.present.holderId), [a, b].find((x) => x.room.present.holderId === x.pid));
+  assert.ok(holder);
+  await new Promise((r) => setTimeout(r, 1400));
+  holder.send({ t: "peel", a: 7 });
+  assert.ok(await holder.until((x) => x.room.present.peeled === 1 || x.room.present.done || x.room.present.holderId !== x.pid));
+  const layersBefore = holder.msgs.filter((m) => m.t === "layer").length;
+  if (holder.room.present.holderId === holder.pid && !holder.room.present.done) {
+    await new Promise((r) => setTimeout(r, 1400));
+    holder.send({ t: "peel", a: 7 }); // replay: same action number
+    await new Promise((r) => setTimeout(r, 300));
+    assert.equal(holder.msgs.filter((m) => m.t === "layer").length, layersBefore, "replayed rip ignored");
+  }
+  holder.send({ t: "power", id: "nuke", a: 8 });
+  assert.ok(await holder.until((x) => x.msgs.some((m) => m.t === "nope" && m.error === "bad_power")));
+  assert.equal(JSON.stringify(c.msgs).includes("WIRE-1"), false, "codes never leak to other drops");
+  for (const x of [a, b, c]) x.ws.close();
+});

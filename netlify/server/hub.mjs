@@ -17,17 +17,20 @@ function demoDrop() {
 
 export async function getRoom(id) {
   if (rooms.has(id)) return rooms.get(id);
-  if (id === "demo") {
-    const room = new Room(demoDrop());
-    rooms.set(id, room);
-    return room;
-  }
-  if (!/^[a-z0-9]{6,16}$/.test(id)) return null;
+  if (id !== "demo" && !/^[a-z0-9]{6,16}$/.test(id)) return null;
   if (loading.has(id)) return loading.get(id);
   const p = (async () => {
-    const drop = await getJSON("drops", id);
+    const drop = id === "demo" ? demoDrop() : await getJSON("drops", id);
     if (!drop) return null;
-    const room = rooms.get(id) ?? new Room(drop);
+    if (rooms.has(id)) return rooms.get(id);
+    const room = new Room(drop);
+    // After a restart, pick up the round that was in play.
+    try {
+      room.restore(await getJSON("rounds", id));
+    } catch (err) {
+      console.warn(`[dibs] could not restore round for ${id}: ${err?.message}`);
+    }
+    if (rooms.has(id)) return rooms.get(id);
     rooms.set(id, room);
     return room;
   })();
@@ -49,6 +52,7 @@ export async function createDrop(clean) {
     host: clean.host,
     kind: "host",
     elves: clean.elves,
+    powers: clean.powers,
     theme: clean.theme ?? defaultTheme(),
     status: "live",
     prizes: clean.prizes.map((p, i) => ({ ...p, i })),
@@ -74,6 +78,7 @@ export function connect(ws, req, url, serverGeo, ip) {
 
   let room = null;
   let player = null;
+  let lastAction = -1;
   let budget = 30; // messages per second, refilled below
   const refill = setInterval(() => (budget = 30), 1000);
   let alive = true;
@@ -107,8 +112,8 @@ export function connect(ws, req, url, serverGeo, ip) {
       if (room && room.drop.id !== dropId) return send(ws, { t: "error", error: "wrong_drop" });
       room = room ?? (await getRoom(dropId));
       if (!room) return send(ws, { t: "error", error: "no_such_drop" });
-      if (room.players.size >= MAX_ROOM_PLAYERS && !room.players.has(msg.pid)) return send(ws, { t: "error", error: "drop_full" });
       const pid = /^[a-zA-Z0-9_-]{8,40}$/.test(msg.pid || "") ? `p-${msg.pid}` : null;
+      if (room.players.size >= MAX_ROOM_PLAYERS && !room.players.has(pid)) return send(ws, { t: "error", error: "drop_full" });
       const name = cleanName(msg.name);
       if (!pid) return send(ws, { t: "error", error: "bad_player" });
       if (!name) return send(ws, { t: "error", error: "bad_name" });
@@ -119,11 +124,21 @@ export function connect(ws, req, url, serverGeo, ip) {
       return;
     }
     if (!player || !room) return;
+    // Game actions carry an increasing number per tab; a repeated or replayed one is ignored.
+    if (msg.t === "peel" || msg.t === "pass" || msg.t === "power") {
+      if (Number.isInteger(msg.a)) {
+        if (msg.a <= lastAction) return;
+        lastAction = msg.a;
+      }
+    }
     if (msg.t === "peel") {
       const r = room.peel(player.pid);
       if (r.error) send(ws, { t: "nope", error: r.error });
     } else if (msg.t === "pass") {
       const r = room.pass(player.pid, typeof msg.to === "string" ? msg.to : "random");
+      if (r.error) send(ws, { t: "nope", error: r.error });
+    } else if (msg.t === "power") {
+      const r = room.usePower(player.pid, String(msg.id));
       if (r.error) send(ws, { t: "nope", error: r.error });
     } else if (msg.t === "hide") {
       room.setHidden(player.pid, msg.on === true);

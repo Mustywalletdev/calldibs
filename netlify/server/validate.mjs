@@ -36,7 +36,8 @@ export function cleanPrize(input, index) {
   if (!label) return { error: `${where}: give it a name people will see, like "$10 gift card".` };
   if (isRude(label)) return { error: `${where}: that name isn't allowed.` };
 
-  const prize = { type, label, note: cleanText(input.note, 200) };
+  const presentType = ["normal", "mystery", "cursed", "golden"].includes(input.presentType) ? input.presentType : "normal";
+  const prize = { type, label, note: cleanText(input.note, 200), presentType };
 
   if (type === "code") {
     prize.code = cleanText(input.code, 200);
@@ -81,5 +82,5 @@ export function cleanDrop(body) {
     prizes.push(prize);
   }
   const theme = ["holiday", "classic", "party"].includes(body?.theme) ? body.theme : null;
-  return { drop: { title, host, elves: body?.elves !== false, theme, prizes } };
+  return { drop: { title, host, elves: body?.elves !== false, powers: body?.powers !== false, theme, prizes } };
 }

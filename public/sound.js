@@ -100,4 +100,37 @@ export const sfx = {
     tone(880, 0, 0.08, { type: "sine", gain: 0.06 });
     tone(1320, 0.08, 0.12, { type: "sine", gain: 0.06 });
   },
+  // One sound per layer effect, so you can tell them apart without looking.
+  sticky() {
+    tone(180, 0, 0.35, { type: "sawtooth", gain: 0.1, slideTo: 90 });
+    noise(0, 0.3, { from: 600, to: 200, gain: 0.2, q: 4, type: "lowpass" });
+  },
+  slippery() {
+    tone(1400, 0, 0.45, { type: "sine", gain: 0.12, slideTo: 200 });
+  },
+  heavy() {
+    tone(70, 0, 0.35, { type: "sine", gain: 0.35, slideTo: 40 });
+    noise(0, 0.2, { from: 300, to: 80, gain: 0.3, q: 1, type: "lowpass" });
+  },
+  golden() {
+    [988, 1319, 1568, 1976].forEach((n, i) => tone(n, i * 0.06, 0.18, { type: "triangle", gain: 0.1 }));
+  },
+  boom() {
+    noise(0, 0.9, { from: 1200, to: 60, gain: 0.6, q: 0.5, type: "lowpass" });
+    tone(110, 0, 0.6, { type: "sawtooth", gain: 0.15, slideTo: 30 });
+  },
+  shield() {
+    tone(440, 0, 0.25, { type: "triangle", gain: 0.12, slideTo: 880 });
+    tone(660, 0.05, 0.25, { type: "sine", gain: 0.06, slideTo: 1320 });
+  },
+  power() {
+    tone(600, 0, 0.12, { type: "square", gain: 0.06, slideTo: 1800 });
+    tone(1800, 0.1, 0.1, { type: "triangle", gain: 0.08 });
+  },
+  earned() {
+    [784, 988, 1175].forEach((n, i) => tone(n, i * 0.08, 0.16, { type: "triangle", gain: 0.1 }));
+  },
+  tour() {
+    [523, 659, 784, 659, 784, 1047, 1319].forEach((n, i) => tone(n, i * 0.1, i === 6 ? 0.7 : 0.14, { type: "triangle", gain: 0.14 }));
+  },
 };
