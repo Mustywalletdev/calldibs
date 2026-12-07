@@ -235,15 +235,12 @@ const typeOf = (t) => PRESENT_TYPES[t?.id ?? t] ?? PRESENT_TYPES.normal;
 
 // Big pop-up message over the map (and over your card while you hold the present).
 function flash(text, kind = "", ms = 1800) {
-  for (const id of ["#mapflash", "#cardflash"]) {
-    const el = $(id);
-    if (!el || (id === "#cardflash" && !flash.mine)) continue;
-    el.replaceChildren(...[].concat(text).map((t) => h("div", { text: t })));
-    el.className = `flash on ${kind}`;
-    clearTimeout(el.timer);
-    el.timer = setTimeout(() => (el.className = "flash"), ms);
-  }
-  flash.mine = false;
+  const el = $("#cardflash");
+  if (!el) return;
+  el.replaceChildren(...[].concat(text).map((t) => h("div", { text: t })));
+  el.className = `flash on ${kind}`;
+  clearTimeout(el.timer);
+  el.timer = setTimeout(() => (el.className = "flash"), ms);
 }
 
 function shakeScreen(cls = "jolt") {
@@ -269,7 +266,6 @@ function onMessage(m) {
       game.catches = (store.get("dibs:catches", 0) || 0) + 1;
       store.set("dibs:catches", game.catches);
       game.timerMax = 0;
-      toast(`${typeOf(pr.type).emoji} You caught it! Rip a layer or yeet it on.`);
     } else if (prev?.holderId === game.pid && pr?.n === prev.n && pr.holderId !== game.pid && !pr.done && !nowOut) {
       sfx.yeet();
     }
@@ -284,9 +280,7 @@ function onMessage(m) {
   } else if (m.t === "win") {
     const w = m.win;
     const mine = game.room?.players?.some((p) => p.pid === game.pid && p.name === w.name) && !w.elf;
-    if (!mine) toast(`🎉 ${w.name} called DIBS on "${w.label}" in ${w.city}! (${w.layers} layers, ${w.hops} catches)`, 5000);
     sfx.win(mine);
-    burst(mine ? 220 : 60);
     if (game.adminKey) setTimeout(() => loadAdmin(), 500);
   } else if (m.t === "prize") {
     saveClaim(m.claim);
@@ -297,25 +291,18 @@ function onMessage(m) {
     if (m.pid !== game.pid) return; // other people's drops are in the feed
     if (m.why === "boom") {
       sfx.boom();
-      flash(["💥 BOOM!", m.saved ? "💖 Second Chance saved you" : "It blew up in your hands. You're out."], "bad", 2600);
       shakeScreen("boom");
     } else if (m.saved) {
       sfx.shield();
-      flash(["💖 Second Chance!", "You dropped it but you're still in"], "good", 2200);
     }
   } else if (m.t === "earned") {
     const pw = POWERS[m.id];
     if (!pw) return;
     sfx.earned();
-    toast(`${pw.emoji} You earned ${pw.label}! ${m.why === "World Tour" ? "(World Tour bonus)" : "(3 clean passes)"}`, 4000);
   } else if (m.t === "tour") {
     sfx.tour();
-    burst(160);
-    flash(["🌍 AROUND THE WORLD!", `Tour #${m.tours} done${game.room?.drop?.powers !== false ? " · everyone online gets a power" : ""} · +3s holds for 30s${m.golden ? " · next present is GOLDEN 🌟" : ""}`], "tour", 4500);
   } else if (m.t === "spawn") {
     sfx.spawn();
-    const t = typeOf(m.type);
-    if (["golden", "cursed"].includes(m.type?.id ?? m.type)) flash([`${t.emoji} ${t.label.toUpperCase()}!`, t.blurb], m.type?.id ?? m.type, 3000);
   } else if (m.t === "nope") {
     game.pendingPeel = false;
     const text = NOPE[m.error];
@@ -338,14 +325,12 @@ function onLayer(m) {
   const mine = true;
   if (m.blocked) {
     sfx.shield();
-    flash.mine = mine;
     flash([`🛡️ BLOCKED ${fx.emoji}`, `Your shield ate the ${fx.label.replace("!", "").toLowerCase()} layer`], "good", 1800);
     return;
   }
   if (m.effect === "normal") return; // the rip sound already played
   if (m.effect === "explosive") return; // "dropped" handles the boom
   sfx[m.effect]?.();
-  flash.mine = mine;
   flash([`${fx.emoji} ${fx.label}`, fx.text], fx.bad ? "bad" : "good", 1700);
   if (mine && m.effect === "sticky") shakeScreen();
   if (mine) buzz(m.effect === "heavy" ? 200 : 80);
@@ -389,7 +374,6 @@ function renderPlay(dropId) {
   const mapwrap = h("div", { class: "mapwrap" },
     s("svg", { id: "map", viewBox: "0 0 960 500", role: "img", "aria-label": "World map showing everyone playing and where the present is" }),
     h("div", { class: "hud", id: "hud" }),
-    h("div", { class: "flash", id: "mapflash", "aria-live": "polite" }),
     h("div", { class: "worldmeter", id: "worldmeter" }),
     h("div", { class: "maplegend" },
       h("span", {}, h("i", { style: "background:var(--gold)" }), "You"),
@@ -692,7 +676,6 @@ function usePower(id) {
     popPresent();
   } else {
     sfx[id === "shield" ? "shield" : "power"]();
-    flash.mine = true;
     flash(id === "shield" ? ["🛡️ Shield up", "Your next bad layer is blocked"] : ["⏸️ Time frozen", "+3 seconds"], "good", 1400);
   }
   sendAction({ t: "power", id });
