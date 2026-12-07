@@ -1,0 +1,20 @@
+{
+  "name": "dibs",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "DIBS! A live, worldwide gift drop game on Netlify Server.",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "dev": "netlify dev",
+    "local": "node scripts/local.mjs",
+    "test": "node --test test/*.test.mjs"
+  },
+  "dependencies": {
+    "@netlify/blobs": "^11.1.12",
+    "@netlify/server": "^0.1.6",
+    "ws": "^8.23.1"
+  }
+}

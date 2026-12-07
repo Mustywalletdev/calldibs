@@ -1,0 +1,35 @@
+[build]
+  publish = "public"
+
+[build.environment]
+  NODE_VERSION = "24"
+
+[server]
+  region = "cmh"
+  size = "small"
+
+[server.scale]
+  max = 1
+
+# Page routes are served by the single-page app. Everything under /api goes to Netlify Server.
+[[redirects]]
+  from = "/d/*"
+  to = "/index.html"
+  status = 200
+
+[[redirects]]
+  from = "/host"
+  to = "/index.html"
+  status = 200
+
+[[redirects]]
+  from = "/how"
+  to = "/index.html"
+  status = 200
+
+[[headers]]
+  for = "/*"
+  [headers.values]
+    X-Content-Type-Options = "nosniff"
+    Referrer-Policy = "no-referrer"
+    X-Frame-Options = "DENY"

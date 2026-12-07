@@ -1,0 +1,971 @@
+// DIBS! client. Everything people type is rendered with textContent, never as HTML.
+
+const $ = (sel, el = document) => el.querySelector(sel);
+
+// replaceChildren() turns null into the text "null"; skip empty slots instead.
+const nativeReplace = Element.prototype.replaceChildren;
+Element.prototype.replaceChildren = function (...kids) {
+  return nativeReplace.apply(this, kids.flat().filter((k) => k != null && k !== false));
+};
+
+function h(tag, props = {}, ...kids) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(props || {})) {
+    if (v == null || v === false) continue;
+    if (k === "class") el.className = v;
+    else if (k === "text") el.textContent = v;
+    else if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
+    else if (k === "style") el.style.cssText = v;
+    else el.setAttribute(k, v === true ? "" : v);
+  }
+  for (const kid of kids.flat()) if (kid != null && kid !== false) el.append(kid instanceof Node ? kid : document.createTextNode(String(kid)));
+  return el;
+}
+
+const SVG = "http://www.w3.org/2000/svg";
+function s(tag, attrs = {}) {
+  const el = document.createElementNS(SVG, tag);
+  for (const [k, v] of Object.entries(attrs)) if (v != null) el.setAttribute(k, v);
+  return el;
+}
+
+const store = {
+  get(k, d = null) {
+    try {
+      const v = localStorage.getItem(k);
+      return v == null ? d : JSON.parse(v);
+    } catch {
+      return d;
+    }
+  },
+  set(k, v) {
+    try {
+      localStorage.setItem(k, JSON.stringify(v));
+    } catch {}
+  },
+};
+
+function myPid() {
+  let pid = store.get("dibs:pid");
+  if (!pid || !/^[a-zA-Z0-9_-]{8,40}$/.test(pid)) {
+    const bytes = crypto.getRandomValues(new Uint8Array(15));
+    pid = Array.from(bytes, (b) => "abcdefghijklmnopqrstuvwxyz0123456789"[b % 36]).join("");
+    store.set("dibs:pid", pid);
+  }
+  return pid;
+}
+
+const flag = (cc) => (cc && /^[A-Z]{2}$/.test(cc) ? String.fromCodePoint(...[...cc].map((c) => 127397 + c.charCodeAt(0))) : "🌍");
+
+function toast(text, ms = 3200) {
+  const t = $("#toast");
+  t.textContent = text;
+  t.classList.add("on");
+  clearTimeout(toast.timer);
+  toast.timer = setTimeout(() => t.classList.remove("on"), ms);
+}
+
+async function copy(text, what = "Copied") {
+  try {
+    await navigator.clipboard.writeText(text);
+    toast(`${what} ✔`);
+  } catch {
+    toast("Couldn't copy. Select it and copy by hand.");
+  }
+}
+
+// ---------------------------------------------------------------- routing
+
+function route() {
+  const path = location.pathname;
+  for (const a of document.querySelectorAll("[data-nav]")) a.classList.remove("on");
+  stopGame();
+  $("#reportBtn").hidden = true;
+  if (path === "/host") {
+    document.querySelector('[data-nav="host"]').classList.add("on");
+    return renderHost();
+  }
+  if (path === "/how") {
+    document.querySelector('[data-nav="how"]').classList.add("on");
+    return renderHow();
+  }
+  const m = path.match(/^\/d\/([a-z0-9]{4,16})\/?$/);
+  document.querySelector('[data-nav="play"]').classList.toggle("on", !m);
+  return renderPlay(m ? m[1] : "demo");
+}
+
+document.addEventListener("click", (e) => {
+  const a = e.target.closest("a[href^='/']");
+  if (!a || e.metaKey || e.ctrlKey || e.shiftKey || a.target) return;
+  e.preventDefault();
+  if (a.getAttribute("href") !== location.pathname + location.hash) history.pushState(null, "", a.getAttribute("href"));
+  route();
+  window.scrollTo(0, 0);
+});
+window.addEventListener("popstate", route);
+
+// ---------------------------------------------------------------- the game
+
+const game = {
+  ws: null,
+  dropId: "demo",
+  pid: null,
+  joined: false,
+  room: null,
+  recvAt: 0,
+  map: null,
+  retry: 0,
+  closedOnPurpose: false,
+  adminKey: null,
+  lastHolder: null,
+  pendingPeel: false,
+};
+
+function stopGame() {
+  game.closedOnPurpose = true;
+  try {
+    game.ws?.close();
+  } catch {}
+  game.ws = null;
+  game.room = null;
+  game.joined = false;
+  game.map = null;
+  cancelAnimationFrame(game.raf);
+  clearTimeout(game.reconnectTimer);
+}
+
+function wsUrl() {
+  return `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/api/ws`;
+}
+
+function connect() {
+  game.closedOnPurpose = false;
+  const ws = new WebSocket(wsUrl());
+  game.ws = ws;
+  ws.addEventListener("open", () => {
+    game.retry = 0;
+    setConn(true);
+    const name = store.get("dibs:name");
+    if (name && game.wantsJoin) sendHello(name);
+    else ws.send(JSON.stringify({ t: "watch", drop: game.dropId }));
+  });
+  ws.addEventListener("message", (e) => {
+    let m;
+    try {
+      m = JSON.parse(e.data);
+    } catch {
+      return;
+    }
+    onMessage(m);
+  });
+  ws.addEventListener("close", (e) => {
+    if (game.ws !== ws) return;
+    setConn(false);
+    game.joined = false;
+    if (game.closedOnPurpose) return;
+    if (e.code === 4429) return toast("Too many DIBS tabs open from your network. Close a few and refresh.", 6000);
+    const wait = Math.min(8000, 400 * 2 ** game.retry++) + Math.random() * 300;
+    game.reconnectTimer = setTimeout(connect, e.code === 1012 ? 300 : wait);
+  });
+}
+
+function setConn(ok) {
+  const el = $("#conn");
+  if (!el) return;
+  el.textContent = ok ? "live" : "reconnecting…";
+  $("#connDot")?.classList.toggle("live-dot", ok);
+}
+
+function sendHello(name) {
+  game.wantsJoin = true;
+  if (game.ws?.readyState === 1) game.ws.send(JSON.stringify({ t: "hello", drop: game.dropId, pid: myPid(), name }));
+}
+
+function sendMsg(m) {
+  if (game.ws?.readyState === 1) game.ws.send(JSON.stringify(m));
+}
+
+const NOPE = {
+  slow_down: null,
+  not_holding: null,
+  too_late: "Too late, it slipped!",
+  nobody_to_pass_to: "Nobody to pass to right now. Rip or hang on!",
+  cant_pass_to_them: "They can't catch it right now. Pick someone else.",
+};
+
+function onMessage(m) {
+  if (m.t === "room") {
+    const prevHolder = game.room?.present?.holderId;
+    const prevN = game.room?.present?.n;
+    game.room = m;
+    game.recvAt = performance.now();
+    game.pendingPeel = false;
+    const pr = m.present;
+    if (pr && pr.holderId === game.pid && (prevHolder !== game.pid || prevN !== pr.n)) {
+      buzz();
+      toast("🎁 You caught it! Rip a layer or yeet it on.");
+    }
+    renderRoom();
+  } else if (m.t === "welcome") {
+    game.joined = true;
+    game.me = { city: m.city, cc: m.cc };
+    renderRoom();
+  } else if (m.t === "win") {
+    const w = m.win;
+    const mine = game.room?.players?.some((p) => p.pid === game.pid && p.name === w.name) && !w.elf;
+    if (!mine) toast(`🎉 ${w.name} called DIBS on "${w.label}" in ${w.city}! (${w.layers} layers, ${w.hops} catches)`, 5000);
+    burst(mine ? 220 : 60);
+  } else if (m.t === "prize") {
+    saveClaim(m.claim);
+    showPrize(m.claim, true);
+  } else if (m.t === "nope") {
+    game.pendingPeel = false;
+    const text = NOPE[m.error];
+    if (text) toast(text);
+  } else if (m.t === "error") {
+    if (m.error === "no_such_drop") renderMissing();
+    else if (m.error === "bad_name") {
+      toast("Pick a different name.");
+      store.set("dibs:name", null);
+      game.wantsJoin = false;
+      renderRoom();
+    } else if (m.error === "drop_full") toast("This drop is full right now. You can keep watching.");
+  }
+}
+
+function buzz() {
+  try {
+    if (navigator.userActivation?.hasBeenActive) navigator.vibrate?.(120);
+  } catch {}
+}
+
+// ---------------------------------------------------------------- play view
+
+function renderPlay(dropId) {
+  game.dropId = dropId;
+  game.pid = `p-${myPid()}`;
+  game.wantsJoin = !!store.get("dibs:name");
+  game.adminKey = dropId !== "demo" ? new URLSearchParams(location.hash.slice(1)).get("admin") : null;
+  $("#reportBtn").hidden = dropId === "demo";
+
+  const app = $("#app");
+  app.replaceChildren();
+  if (dropId === "demo") {
+    app.append(
+      h("section", { class: "hero" },
+        h("div", {},
+          h("h1", {}, "Pass the present. Call ", h("em", { text: "DIBS!" })),
+          h("p", { text: "One present, the whole world. Catch it, rip a layer, yeet it on before your timer runs out. Nobody knows how many layers are left. Whoever rips the last one wins what's inside." }),
+          h("div", { class: "steps" },
+            h("span", { class: "chip" }, h("b", { text: "1 " }), "Catch it"),
+            h("span", { class: "chip" }, h("b", { text: "2 " }), "Rip layers 🎀"),
+            h("span", { class: "chip" }, h("b", { text: "3 " }), "Yeet it before 8s 🚀"),
+            h("span", { class: "chip" }, h("b", { text: "4 " }), "Last layer = DIBS 🎉"),
+          ),
+        ),
+        h("a", { class: "cta", href: "/host" }, "🎁 Host your own drop"),
+      ),
+    );
+  }
+
+  const mapwrap = h("div", { class: "mapwrap" },
+    s("svg", { id: "map", viewBox: "0 0 960 500", role: "img", "aria-label": "World map showing everyone playing and where the present is" }),
+    h("div", { class: "hud", id: "hud" }),
+    h("div", { class: "maplegend" },
+      h("span", {}, h("i", { style: "background:var(--gold)" }), "You"),
+      h("span", {}, h("i", { style: "background:var(--blue)" }), "Players"),
+      h("span", {}, h("i", { style: "background:var(--green)" }), "Elves (bots)"),
+      h("span", {}, h("i", { style: "background:#59608a" }), "Dropped it"),
+    ),
+  );
+  const panel = h("aside", { class: "panel" },
+    h("div", { class: "card", id: "you" }),
+    game.adminKey ? h("div", { class: "card", id: "admin" }) : null,
+    h("div", { class: "card", id: "dropinfo" }),
+    h("div", { class: "card" }, h("h3", { text: "Live feed" }), h("ul", { class: "feed", id: "feed" })),
+    h("div", { class: "card" }, h("h3", { text: "Recent DIBS" }), h("ul", { class: "winners", id: "winners" })),
+  );
+  app.append(h("section", { class: "play" }, mapwrap, panel));
+
+  setupMap();
+  renderYou();
+  connect();
+  loop();
+  if (game.adminKey) loadAdmin();
+}
+
+function renderMissing() {
+  stopGame();
+  $("#app").replaceChildren(
+    h("div", { class: "card prose", style: "margin:40px auto" },
+      h("h2", { text: "That drop doesn't exist 🤷" }),
+      h("p", { class: "muted", text: "The link might be wrong, or the drop was removed." }),
+      h("a", { class: "cta", href: "/" }, "Play the live demo"),
+    ),
+  );
+}
+
+function renderRoom() {
+  if (!game.room) return;
+  renderHud();
+  renderYou();
+  renderDropInfo();
+  renderFeed();
+  renderWinners();
+  drawPlayers();
+}
+
+function renderHud() {
+  const r = game.room;
+  const humans = r.players.filter((p) => !p.elf).length;
+  const elves = r.players.filter((p) => p.elf).length;
+  const pr = r.present;
+  const holder = pr?.holderId ? r.players.find((p) => p.pid === pr.holderId) : null;
+  $("#hud").replaceChildren(
+    h("span", { class: "chip" }, h("span", { id: "connDot", class: "live-dot" }), h("span", { id: "conn", text: "live" })),
+    h("span", { class: "chip", text: `${humans} player${humans === 1 ? "" : "s"}${elves ? ` · ${elves} elves` : ""}${r.watching ? ` · ${r.watching} watching` : ""}` }),
+    pr && !pr.done ? h("span", { class: "chip", text: `🎁 #${pr.n} · ${pr.peeled} layer${pr.peeled === 1 ? "" : "s"} ripped · ${pr.hops} catches` }) : null,
+    holder ? h("span", { class: "chip", text: `${flag(holder.cc)} ${holder.name} has it` }) : null,
+    r.drop.status === "paused" ? h("span", { class: "chip", text: "⏸ paused by host" }) : null,
+    r.drop.status === "ended" ? h("span", { class: "chip", text: "🏁 drop ended" }) : null,
+  );
+}
+
+function me() {
+  return game.room?.players.find((p) => p.pid === game.pid);
+}
+
+function renderYou() {
+  const box = $("#you");
+  if (!box) return;
+  const r = game.room;
+  const name = store.get("dibs:name");
+
+  if (!game.joined || !name) {
+    if (!sameSig(box, `join:${game.wantsJoin && name}:${r?.drop?.kind}`)) return;
+    box.className = "card";
+    const input = h("input", { type: "text", maxlength: "16", placeholder: "Your name", value: name || "", "aria-label": "Your name", autocomplete: "nickname" });
+    const go = () => {
+      const v = input.value.trim().replace(/\s+/g, " ");
+      if (!v) return input.focus();
+      store.set("dibs:name", v);
+      sendHello(v);
+    };
+    input.addEventListener("keydown", (e) => e.key === "Enter" && go());
+    box.replaceChildren(
+      h("h2", { text: game.wantsJoin && name ? "Joining…" : "Jump in" }),
+      h("p", { class: "muted", text: r?.drop?.kind === "host" ? `Prizes in this drop come from ${r.drop.host}. Pick a name and you're on the map.` : "Pick a name and you're on the map. The present could land on you any second." }),
+      h("div", { class: "joinform" }, input, h("button", { class: "btn btn-go", type: "button", onclick: go }, "I'm in")),
+    );
+    if (!(game.wantsJoin && name)) setTimeout(() => document.activeElement === document.body && input.focus(), 50);
+    return;
+  }
+
+  const pr = r?.present;
+  const self = me();
+  if (r?.drop?.status === "ended") {
+    if (!sameSig(box, "ended")) return;
+    box.className = "card";
+    box.replaceChildren(h("p", { class: "status-big", text: "🏁 This drop is over" }), h("p", { class: "muted", text: "Every present has been opened. Check Recent DIBS for who won." }), h("a", { class: "cta", href: "/" }, "Play the live demo"));
+    return;
+  }
+
+  if (pr && pr.holderId === game.pid && !pr.done) return renderHolding(box, pr);
+
+  let headline = "👀 Stay ready";
+  let sub = "The present can land on you at any moment. You'll get 8 seconds.";
+  if (r?.drop?.status === "paused") {
+    headline = "⏸ Paused";
+    sub = "The host paused this drop. Hang tight.";
+  } else if (self?.out) {
+    headline = "😭 You dropped it";
+    sub = "You're out for this present. You're back in when the next one drops.";
+  } else if (pr?.done) {
+    headline = "🎉 Opened!";
+    sub = "Next present drops in a few seconds…";
+  }
+  if (!sameSig(box, `watch:${headline}:${self?.streak}:${self?.best}:${self?.city}`)) return;
+  box.className = "card";
+  box.replaceChildren(
+    h("p", { class: "status-big", text: headline }),
+    h("p", { class: "muted", text: sub }),
+    h("div", { class: "stats" },
+      h("span", { class: "chip", text: `${flag(self?.cc ?? game.me?.cc)} ${name} · ${self?.city ?? game.me?.city ?? ""}` }),
+      h("span", { class: "chip", text: `🔥 streak ${self?.streak ?? 0}` }),
+      h("span", { class: "chip", text: `🏆 best ${self?.best ?? 0}` }),
+    ),
+    h("p", { class: "small muted", style: "margin:10px 0 0" }, "Not you? ", h("button", { class: "linkish", type: "button", onclick: () => {
+      store.set("dibs:name", null);
+      location.reload();
+    } }, "Change name")),
+  );
+}
+
+// Only rebuild a box when what it shows changed, so typing and clicks aren't interrupted.
+function sameSig(box, sig) {
+  if (box.dataset.sig === sig) return false;
+  box.dataset.sig = sig;
+  return true;
+}
+
+function renderHolding(box, pr) {
+  box.className = "card holding";
+  const r = game.room;
+  const others = r.players.filter((p) => p.pid !== game.pid && !p.out && p.pid !== pr.prevHolderId);
+  const mine = me();
+  const dist = (p) => (mine ? (p.lat - mine.lat) ** 2 + (p.lon - mine.lon) ** 2 : 0);
+  others.sort((a, b) => (a.elf === b.elf ? dist(a) - dist(b) : a.elf ? 1 : -1));
+  const targets = others.slice(0, 6);
+  if (!sameSig(box, `hold:${pr.n}:${pr.hops}:${pr.peeled}:${targets.map((t) => t.pid).join(",")}`)) return;
+
+  box.replaceChildren(
+    h("div", { class: "holdtop" },
+      h("span", { class: "bigpresent", id: "bigpresent", text: "🎁" }),
+      h("div", {},
+        h("p", { class: "status-big", text: "IT'S YOURS!" }),
+        h("p", { class: "muted small", style: "margin:0", text: `${pr.peeled} layer${pr.peeled === 1 ? "" : "s"} ripped. How many left? Nobody knows.` }),
+      ),
+    ),
+    h("div", { class: "timer", id: "timer" }, h("div", { id: "timerFill" })),
+    h("div", { class: "timerlabel" }, h("span", { id: "timerText", text: "" }), h("span", { text: "then you drop it" })),
+    h("button", { class: "rip", id: "ripBtn", type: "button", onclick: rip }, h("div", { class: "fill", id: "ripFill" }), h("span", { text: "RIP A LAYER 🎀" })),
+    h("button", { class: "btn btn-go yeet", type: "button", onclick: () => yeet("random") }, "YEET IT 🚀"),
+    targets.length ? h("div", { class: "targets" }, targets.map((p) =>
+      h("button", { class: `target${p.elf ? " elf" : ""}`, type: "button", onclick: () => yeet(p.pid) }, `${flag(p.cc)} ${p.name}`, h("small", { text: `${p.city}${p.elf ? " · elf" : ""}` })),
+    )) : null,
+    h("p", { class: "keys" }, h("kbd", { text: "Space" }), " rip  ·  ", h("kbd", { text: "Enter" }), " yeet to random"),
+  );
+}
+
+function rip() {
+  const pr = game.room?.present;
+  if (!pr || pr.holderId !== game.pid || game.pendingPeel) return;
+  const readyAt = game.recvAt + (pr.peelIn ?? 0);
+  if (performance.now() < readyAt - 60) return;
+  game.pendingPeel = true;
+  $("#bigpresent")?.classList.remove("pop");
+  void $("#bigpresent")?.offsetWidth;
+  $("#bigpresent")?.classList.add("pop");
+  sendMsg({ t: "peel" });
+}
+
+function yeet(to) {
+  const pr = game.room?.present;
+  if (!pr || pr.holderId !== game.pid) return;
+  sendMsg({ t: "pass", to });
+}
+
+document.addEventListener("keydown", (e) => {
+  if (e.target.closest("input, textarea, select")) return;
+  const pr = game.room?.present;
+  if (!pr || pr.holderId !== game.pid) return;
+  if (e.code === "Space") {
+    e.preventDefault();
+    rip();
+  } else if (e.key === "Enter") {
+    e.preventDefault();
+    yeet("random");
+  }
+});
+
+// Animation loop: timer bar, rip cooldown, present marker motion.
+function loop() {
+  const tick = () => {
+    const r = game.room;
+    const pr = r?.present;
+    if (pr && pr.holderId === game.pid && !pr.done) {
+      const elapsed = performance.now() - game.recvAt;
+      const left = Math.max(0, (pr.deadlineIn ?? 0) - elapsed);
+      const frac = left / (r.holdMs || 8000);
+      const fill = $("#timerFill");
+      if (fill) fill.style.transform = `scaleX(${frac})`;
+      $("#timer")?.classList.toggle("danger", left < 2500);
+      const tt = $("#timerText");
+      if (tt) tt.textContent = `${(left / 1000).toFixed(1)}s left`;
+      const bp = $("#bigpresent");
+      if (bp) bp.className = `bigpresent ${left < 2000 ? "shake-3" : left < 4500 ? "shake-2" : "shake-1"}${bp.classList.contains("pop") ? " pop" : ""}`;
+      const peelLeft = Math.max(0, (pr.peelIn ?? 0) - elapsed);
+      const rf = $("#ripFill");
+      if (rf) rf.style.transform = `scaleX(${game.pendingPeel ? 1 : peelLeft / (r.peelMs || 1300)})`;
+      const rb = $("#ripBtn");
+      if (rb) rb.disabled = game.pendingPeel || peelLeft > 60;
+    }
+    animatePresent();
+    game.raf = requestAnimationFrame(tick);
+  };
+  cancelAnimationFrame(game.raf);
+  game.raf = requestAnimationFrame(tick);
+}
+
+function renderDropInfo() {
+  const box = $("#dropinfo");
+  if (!box) return;
+  const d = game.room.drop;
+  if (d.kind === "demo") {
+    box.replaceChildren(
+      h("h3", { text: "🌍 The worldwide demo drop" }),
+      h("p", { class: "muted small", style: "margin:0 0 8px", text: "Prizes here are just for fun: badges, certificates and bragging rights. Elves keep the present moving when the map is quiet." }),
+      h("a", { href: "/host", text: "Want to give away real codes, vouchers or gift cards? Host a drop →" }),
+    );
+    return;
+  }
+  box.replaceChildren(
+    h("h3", { text: `🎁 ${d.title}` }),
+    h("p", { class: "muted small", style: "margin:0 0 8px", text: `Hosted by ${d.host} · ${d.prizesLeft ?? 0} prize${d.prizesLeft === 1 ? "" : "s"} left${d.elves ? " · elves help, but never win" : ""}` }),
+    d.upcoming?.length ? h("ul", { class: "prizelist" }, d.upcoming.map((l) => h("li", { text: l }))) : null,
+  );
+}
+
+function renderFeed() {
+  const ul = $("#feed");
+  if (!ul) return;
+  ul.replaceChildren(...game.room.feed.map((f) => h("li", { class: f.k, text: f.text })));
+}
+
+function renderWinners() {
+  const ul = $("#winners");
+  if (!ul) return;
+  const w = game.room.winners;
+  if (!w.length) return ul.replaceChildren(h("li", {}, h("span", { class: "muted", text: "Nobody yet. Could be you." })));
+  ul.replaceChildren(...w.map((x) => h("li", {}, h("span", { text: `${flag(x.cc)} ${x.name}${x.elf ? " 🧝" : ""}` }), h("span", { text: x.label }))));
+}
+
+// ---------------------------------------------------------------- map
+
+async function setupMap() {
+  const svg = $("#map");
+  if (!window.d3?.geoNaturalEarth1 || !window.topojson) {
+    svg.replaceWith(h("div", { class: "mapfail", text: "The map couldn't load, but the game still works. Watch the panel!" }));
+    return;
+  }
+  const projection = d3.geoNaturalEarth1().fitExtent([[10, 40], [950, 490]], { type: "Sphere" });
+  const path = d3.geoPath(projection);
+  const gBase = s("g");
+  const gOld = s("g");
+  const gTrail = s("g");
+  const gPlayers = s("g");
+  const gPresent = s("g", { class: "present-mark" });
+  gBase.append(s("path", { class: "sphere", d: path({ type: "Sphere" }) }));
+  svg.append(gBase, gOld, gTrail, gPlayers, gPresent);
+  gPresent.append(s("circle", { class: "present-ring", r: 16 }), Object.assign(s("text"), { textContent: "🎁" }));
+  gPresent.style.display = "none";
+  game.map = { svg, projection, path, gBase, gOld, gTrail, gPlayers, gPresent, anim: null, pos: null };
+  try {
+    const world = await (await fetch("https://cdn.jsdelivr.net/npm/world-atlas@2.0.2/countries-110m.json")).json();
+    if (!game.map) return;
+    const land = topojson.feature(world, world.objects.countries);
+    gBase.append(s("path", { class: "land", d: path(land) }));
+  } catch {}
+  drawPlayers();
+}
+
+function drawPlayers() {
+  const m = game.map;
+  const r = game.room;
+  if (!m || !r) return;
+  const proj = m.projection;
+
+  // past presents
+  m.gOld.replaceChildren(...(r.trail || []).map((t) => s("path", { class: "trail-old", d: m.path({ type: "LineString", coordinates: t.path.map((p) => [p.lon, p.lat]) }) })));
+
+  // current present's journey
+  const pr = r.present;
+  const pts = pr?.path ?? [];
+  const kids = [];
+  if (pts.length > 1) kids.push(s("path", { class: "trail", d: m.path({ type: "LineString", coordinates: pts.map((p) => [p.lon, p.lat]) }) }));
+  for (const p of pts) {
+    if (p.kind !== "drop") continue;
+    const [x, y] = proj([p.lon, p.lat]);
+    kids.push(s("path", { class: "drop-x", d: `M${x - 5},${y - 5}L${x + 5},${y + 5}M${x + 5},${y - 5}L${x - 5},${y + 5}` }));
+  }
+  m.gTrail.replaceChildren(...kids);
+
+  // players
+  const dots = [];
+  for (const p of r.players) {
+    const xy = proj([p.lon, p.lat]);
+    if (!xy) continue;
+    const isMe = p.pid === game.pid;
+    const cls = isMe ? "p-me" : p.out ? "p-out" : p.elf ? "p-elf" : "p-human";
+    const g = s("g");
+    const c = s("circle", { class: `p-dot ${cls}`, cx: xy[0], cy: xy[1], r: isMe ? 7 : p.elf ? 4.5 : 6 });
+    const title = s("title");
+    title.textContent = `${p.name} · ${p.city}${p.elf ? " (elf)" : ""}`;
+    c.append(title);
+    g.append(c);
+    if (isMe || !p.elf) {
+      const label = s("text", { class: "p-label", x: xy[0] + 9, y: xy[1] + 4 });
+      label.textContent = isMe ? "you" : p.name;
+      g.append(label);
+    }
+    // Tap a player on the map to yeet it to them.
+    if (pr?.holderId === game.pid && !isMe && !p.out) {
+      const hit = s("circle", { class: "p-hit", cx: xy[0], cy: xy[1], r: 14 });
+      hit.addEventListener("click", () => yeet(p.pid));
+      g.append(hit);
+    }
+    dots.push(g);
+  }
+  m.gPlayers.replaceChildren(...dots);
+
+  // present marker target
+  const holder = pr?.holderId ? r.players.find((p) => p.pid === pr.holderId) : null;
+  const opened = pr?.done ? pts.at(-1) : null;
+  const target = holder ? [holder.lon, holder.lat] : opened ? [opened.lon, opened.lat] : null;
+  if (!target) {
+    m.gPresent.style.display = "none";
+    m.pos = null;
+    return;
+  }
+  m.gPresent.style.display = "";
+  const key = `${pr.n}:${pr.hops}:${pr.done}`;
+  if (m.key === key) return;
+  m.key = key;
+  if (!m.pos) {
+    m.pos = target;
+    m.anim = null;
+  } else {
+    m.anim = { from: m.pos, to: target, start: performance.now(), dur: 650, interp: d3.geoInterpolate(m.pos, target) };
+  }
+}
+
+function animatePresent() {
+  const m = game.map;
+  if (!m?.pos) return;
+  let ll = m.pos;
+  if (m.anim) {
+    const t = Math.min(1, (performance.now() - m.anim.start) / m.anim.dur);
+    const e = t < 0.5 ? 2 * t * t : 1 - (-2 * t + 2) ** 2 / 2;
+    ll = m.anim.interp(e);
+    if (t >= 1) {
+      m.pos = m.anim.to;
+      m.anim = null;
+    }
+  }
+  const xy = m.projection(ll);
+  if (!xy) return;
+  const lift = m.anim ? Math.sin(Math.PI * Math.min(1, (performance.now() - m.anim.start) / m.anim.dur)) * 30 : 0;
+  m.gPresent.setAttribute("transform", `translate(${xy[0]},${xy[1] - 16 - lift})`);
+}
+
+// ---------------------------------------------------------------- prizes
+
+function claims() {
+  return store.get("dibs:claims", []);
+}
+
+function saveClaim(claim) {
+  const list = claims().filter((c) => c.token !== claim.token);
+  list.unshift({ token: claim.token, label: claim.prize.label, dropTitle: claim.dropTitle, at: claim.at });
+  store.set("dibs:claims", list.slice(0, 50));
+  updatePrizesBtn();
+}
+
+function updatePrizesBtn() {
+  const n = claims().length;
+  $("#myPrizesBtn").hidden = !n;
+  $("#myPrizesCount").textContent = n ? `(${n})` : "";
+}
+
+function showPrize(claim, fresh) {
+  const p = claim.prize;
+  const body = [];
+  if (p.type === "code") body.push(secret("Your code", p.code));
+  if (p.type === "giftcard") {
+    body.push(secret("Card number / code", p.code));
+    if (p.pin) body.push(secret("PIN", p.pin));
+  }
+  if (p.type === "link") {
+    const domain = p.domain || new URL(p.url).hostname;
+    body.push(
+      h("p", { class: "note" }, "This link goes to ", h("b", { text: domain }), ". Only open it if you trust that site."),
+      h("div", { class: "actions" }, h("a", { class: "cta", href: p.url, target: "_blank", rel: "noopener noreferrer nofollow" }, `Open ${domain} ↗`)),
+    );
+  }
+  if (p.type === "message") body.push(h("p", { class: "label", style: "font-size:18px", text: p.message }));
+  if (p.note) body.push(h("p", { class: "note", text: p.note }));
+
+  openModal(
+    h("div", { class: "reveal" },
+      h("div", { style: "font-size:64px", text: "🎉" }),
+      h("h2", { text: fresh ? "DIBS! YOU GOT IT" : "Your prize" }),
+      h("p", { class: "label", text: p.label }),
+      ...body,
+      h("p", { class: "note small", text: p.demo ? "Demo prize, just for fun." : `From ${claim.host} via "${claim.dropTitle}". It's saved under My prizes on this device.` }),
+      h("div", { class: "actions" }, h("button", { class: "btn", type: "button", onclick: closeModal }, "Nice!")),
+    ),
+  );
+  if (fresh) burst(260);
+}
+
+function secret(label, value) {
+  return h("div", { class: "secret" },
+    h("div", { style: "flex:1" }, h("small", { text: label }), h("code", { text: value })),
+    h("button", { class: "btn", type: "button", onclick: () => copy(value) }, "Copy"),
+  );
+}
+
+async function showMyPrizes() {
+  const list = claims();
+  const ul = h("div", {}, ...list.map((c) =>
+    h("button", { class: "target", type: "button", style: "width:100%;margin:6px 0", onclick: async () => {
+      try {
+        const res = await fetch("/api/claim", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ token: c.token }) });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error);
+        showPrize(data.claim, false);
+      } catch {
+        toast("Couldn't load that prize. Try again.");
+      }
+    } }, `🎁 ${c.label}`, h("small", { text: c.dropTitle })),
+  ));
+  openModal(h("div", { class: "reveal" }, h("h2", { text: "My prizes" }), ul, h("div", { class: "actions" }, h("button", { class: "btn", type: "button", onclick: closeModal }, "Close"))));
+}
+
+function openModal(content) {
+  const d = $("#modal");
+  $("#modalBody").replaceChildren(content);
+  if (!d.open) d.showModal();
+}
+function closeModal() {
+  $("#modal").close();
+}
+$("#modal").addEventListener("click", (e) => e.target === $("#modal") && closeModal());
+$("#myPrizesBtn").addEventListener("click", showMyPrizes);
+
+$("#reportBtn").addEventListener("click", async () => {
+  const reason = prompt("What's wrong with this drop? (scam, offensive, fake prizes…)");
+  if (!reason?.trim()) return;
+  const res = await fetch("/api/report", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ dropId: game.dropId, reason }) });
+  toast(res.ok ? "Thanks. We'll look at it." : "Couldn't send the report. Try again later.");
+});
+
+// ---------------------------------------------------------------- host admin panel
+
+async function loadAdmin(action) {
+  const box = $("#admin");
+  if (!box) return;
+  try {
+    const res = await fetch(`/api/drops/${game.dropId}/admin${action ? `/${action}` : ""}`, { method: action ? "POST" : "GET", headers: { "x-admin-key": game.adminKey } });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || "error");
+    const share = `${location.origin}/d/${game.dropId}`;
+    box.replaceChildren(
+      h("h3", { text: "🔑 Host controls" }),
+      h("div", { class: "copyrow" }, h("input", { type: "text", readonly: true, value: share, "aria-label": "Player link" }), h("button", { class: "btn", type: "button", onclick: () => copy(share, "Player link copied") }, "Copy")),
+      h("div", { class: "stats", style: "margin:0 0 10px" },
+        data.status === "live" ? h("button", { class: "btn", type: "button", onclick: () => loadAdmin("pause") }, "⏸ Pause") : null,
+        data.status === "paused" ? h("button", { class: "btn", type: "button", onclick: () => loadAdmin("resume") }, "▶️ Resume") : null,
+        data.status !== "ended" ? h("button", { class: "btn", type: "button", onclick: () => confirm("End this drop now? Unopened prizes stay unclaimed.") && loadAdmin("end") }, "🏁 End drop") : null,
+        h("button", { class: "btn", type: "button", onclick: () => loadAdmin() }, "↻"),
+      ),
+      h("ul", { class: "winners" }, data.prizes.map((p) => h("li", {}, h("span", { text: `${p.claimed ? "✅" : "🎁"} ${p.label}` }), h("span", { text: p.claimed ? "claimed" : "waiting" })))),
+    );
+  } catch (e) {
+    box.replaceChildren(h("h3", { text: "🔑 Host controls" }), h("p", { class: "err", text: e.message === "Wrong host key." ? "That host link isn't right. Use the exact link you got when you made the drop." : "Couldn't load host controls." }));
+  }
+}
+
+// ---------------------------------------------------------------- host a drop
+
+const TYPES = [
+  ["code", "Redeem code"],
+  ["giftcard", "Gift card (code + PIN)"],
+  ["link", "Voucher link"],
+  ["message", "Message or perk"],
+];
+
+function renderHost() {
+  const app = $("#app");
+  const rows = h("div", {});
+  const err = h("p", { class: "err" });
+  const title = h("input", { type: "text", maxlength: "60", placeholder: "Holiday giveaway for our community" });
+  const host = h("input", { type: "text", maxlength: "24", placeholder: "Your name or brand" });
+  const elves = h("input", { type: "checkbox", checked: true });
+
+  const addRow = (preset = {}) => {
+    const type = h("select", {}, TYPES.map(([v, l]) => h("option", { value: v, text: l, selected: preset.type === v })));
+    const label = h("input", { type: "text", maxlength: "60", placeholder: "What players see, e.g. $10 gift card", value: preset.label || "" });
+    const fields = h("div", {});
+    const row = h("div", { class: "prizerow" });
+    const draw = () => {
+      const t = type.value;
+      const f = [];
+      if (t === "code") f.push(field("Code", h("input", { type: "text", maxlength: "200", "data-k": "code", placeholder: "ABCD-EFGH-1234", value: preset.code || "" })));
+      if (t === "giftcard") f.push(h("div", { class: "row2" }, field("Card number / code", h("input", { type: "text", maxlength: "200", "data-k": "code", value: preset.code || "" })), field("PIN (optional)", h("input", { type: "text", maxlength: "40", "data-k": "pin" }))));
+      if (t === "link") f.push(field("Redeem link (https)", h("input", { type: "url", maxlength: "500", "data-k": "url", placeholder: "https://…" })));
+      if (t === "message") f.push(field("Message", h("textarea", { rows: "2", maxlength: "500", "data-k": "message", placeholder: "DM us this message for a free month" })));
+      f.push(field("How to redeem (optional)", h("input", { type: "text", maxlength: "200", "data-k": "note", placeholder: "Redeem at checkout before Jan 31" })));
+      fields.replaceChildren(...f);
+    };
+    type.addEventListener("change", draw);
+    draw();
+    row.append(
+      h("div", { class: "head" }, h("span", { class: "num" }), h("button", { class: "linkish", type: "button", onclick: () => (row.remove(), renumber()) }, "remove")),
+      h("div", { class: "row2" }, field("Type", type), field("Prize name", label)),
+      fields,
+    );
+    row.read = () => {
+      const out = { type: type.value, label: label.value };
+      for (const el of fields.querySelectorAll("[data-k]")) out[el.dataset.k] = el.value;
+      return out;
+    };
+    rows.append(row);
+    renumber();
+  };
+  const renumber = () => [...rows.children].forEach((r, i) => (r.querySelector(".num").textContent = `🎁 Present ${i + 1}`));
+
+  const bulkLabel = h("input", { type: "text", maxlength: "60", placeholder: "e.g. 1 month premium" });
+  const bulkCodes = h("textarea", { rows: "4", placeholder: "One code per line" });
+  const addBulk = () => {
+    const codes = bulkCodes.value.split(/\r?\n/).map((x) => x.trim()).filter(Boolean);
+    if (!bulkLabel.value.trim() || !codes.length) return toast("Add a prize name and at least one code.");
+    for (const code of codes) addRow({ type: "code", label: bulkLabel.value.trim(), code });
+    bulkCodes.value = "";
+    toast(`Added ${codes.length} present${codes.length === 1 ? "" : "s"}`);
+  };
+
+  const result = h("div", {});
+  const create = async (e) => {
+    e.preventDefault();
+    err.textContent = "";
+    const prizes = [...rows.children].map((r) => r.read());
+    const btn = e.submitter;
+    if (btn) btn.disabled = true;
+    try {
+      const res = await fetch("/api/drops", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ title: title.value, host: host.value, elves: elves.checked, prizes }) });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Something went wrong.");
+      const play = `${location.origin}/d/${data.id}`;
+      const admin = `${play}#admin=${data.adminKey}`;
+      form.hidden = true;
+      result.replaceChildren(
+        h("div", { class: "card" },
+          h("h2", { text: "🎉 Your drop is live" }),
+          h("p", { class: "muted", text: "Share the player link anywhere: X, Discord, your newsletter. The first present drops as soon as someone joins." }),
+          h("b", { text: "Player link" }),
+          h("div", { class: "copyrow" }, h("input", { type: "text", readonly: true, value: play }), h("button", { class: "btn", type: "button", onclick: () => copy(play, "Player link copied") }, "Copy")),
+          h("b", { text: "Your host link (keep it secret)" }),
+          h("div", { class: "copyrow" }, h("input", { type: "text", readonly: true, value: admin }), h("button", { class: "btn", type: "button", onclick: () => copy(admin, "Host link copied") }, "Copy")),
+          h("p", { class: "warnbox", text: "Save the host link now. It's the only way to pause or end your drop, and we can't send it to you again." }),
+          h("div", { class: "stats" }, h("a", { class: "cta", href: `/d/${data.id}#admin=${data.adminKey}` }, "Open my drop →")),
+        ),
+      );
+      window.scrollTo(0, 0);
+    } catch (ex) {
+      err.textContent = ex.message;
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  };
+
+  const form = h("form", { class: "hostgrid", onsubmit: create },
+    h("div", {},
+      h("div", { class: "card" },
+        h("h2", { text: "Host a drop" }),
+        h("p", { class: "muted", text: "Load your prizes, share one link, and watch your community pass presents around the world. Whoever rips the last layer of a present gets the prize inside, privately." }),
+        field("Drop title", title),
+        field("Hosted by", host),
+        h("label", { class: "check" }, elves, h("span", {}, "Bring the elves", h("br"), h("small", { class: "muted", text: "Bots that keep the present moving when few people are online. They never win a real prize." }))),
+      ),
+      h("div", { class: "card" }, h("h3", { text: "Presents" }), rows, h("button", { class: "btn", type: "button", onclick: () => addRow() }, "+ Add a present")),
+    ),
+    h("div", { class: "panel" },
+      h("div", { class: "card" },
+        h("h3", { text: "Got a pile of codes?" }),
+        field("Prize name", bulkLabel),
+        field("Codes", bulkCodes),
+        h("button", { class: "btn", type: "button", onclick: addBulk }, "Add them all"),
+      ),
+      h("div", { class: "card" },
+        h("h3", { text: "How prizes stay safe" }),
+        h("ul", { class: "small muted", style: "padding-left:18px;margin:0" },
+          h("li", { text: "Codes stay on the server until someone wins. Players never see them early." }),
+          h("li", { text: "Each prize goes to exactly one winner, once." }),
+          h("li", { text: "Links show their domain before anyone opens them." }),
+          h("li", { text: "Only you can add prizes. Players can't put anything in." }),
+        ),
+      ),
+      h("div", { class: "card" }, err, h("button", { class: "btn btn-go", type: "submit", style: "width:100%;font-size:20px" }, "🚀 Launch my drop"), h("p", { class: "small muted", text: "Only give away things you own and are allowed to give. Max 50 presents." })),
+    ),
+  );
+  addRow();
+  app.replaceChildren(result, form);
+}
+
+function field(label, input) {
+  return h("label", { class: "field" }, h("span", { text: label }), input);
+}
+
+// ---------------------------------------------------------------- how it works
+
+function renderHow() {
+  $("#app").replaceChildren(
+    h("article", { class: "prose" },
+      h("h1", { text: "How DIBS! works" }),
+      h("h2", { text: "The game" }),
+      h("ol", {},
+        h("li", { text: "A present drops onto the map and lands on someone." }),
+        h("li", { text: "When it's yours, you have 8 seconds. Each tap of RIP tears off one layer (one rip every 1.3 seconds)." }),
+        h("li", { text: "Nobody knows how many layers a present has (7 to 14). Whoever rips the last one calls DIBS and gets the prize inside." }),
+        h("li", { text: "Yeet it on before your 8 seconds are up, to anyone on the map or to someone random. You can't pass it straight back." }),
+        h("li", { text: "Run out of time and you drop it: you're out until the next present, and your streak resets." }),
+      ),
+      h("p", { text: "So every catch is a gamble: rip one more layer and maybe win, or yeet it now and stay safe." }),
+      h("h2", { text: "Hosting a drop" }),
+      h("p", { text: "Anyone can host a drop: a brand giving codes to its community, a creator giving away vouchers, a team doing a holiday swap. Load redeem codes, gift cards (code and PIN), voucher links or messages, then share the link. Prizes stay on the server until someone wins, and each one goes to exactly one person." }),
+      h("h2", { text: "Why it runs on Netlify Server" }),
+      h("ul", {},
+        h("li", { text: "One long-lived Node.js process holds every live drop in memory: who's online, who holds the present, every layer, every timer. That's what makes it one shared world instead of a page that polls." }),
+        h("li", { text: "Every catch, rip, yeet and drop is pushed to every player at once over WebSockets." }),
+        h("li", { text: "The server decides the timers and the hidden layer count, so nobody can cheat from the browser." }),
+        h("li", { text: "Netlify's geo data puts each player on the map at their city, with no location prompt." }),
+        h("li", { text: "Drops, prizes and claims are saved in Netlify Blobs, so a server restart doesn't lose anyone's prize." }),
+      ),
+      h("p", {}, h("a", { class: "cta", href: "/" }, "🎁 Play now")),
+    ),
+  );
+}
+
+// ---------------------------------------------------------------- confetti
+
+function burst(n = 120) {
+  const c = $("#confetti");
+  if (matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+  const ctx = c.getContext("2d");
+  c.width = innerWidth * devicePixelRatio;
+  c.height = innerHeight * devicePixelRatio;
+  ctx.scale(devicePixelRatio, devicePixelRatio);
+  const colors = ["#ff3b5c", "#ffcc33", "#2ee59d", "#5cc8ff", "#ffffff"];
+  const parts = Array.from({ length: n }, () => ({
+    x: innerWidth / 2 + (Math.random() - 0.5) * 200,
+    y: innerHeight / 3,
+    vx: (Math.random() - 0.5) * 14,
+    vy: -Math.random() * 14 - 4,
+    r: Math.random() * 6 + 3,
+    c: colors[(Math.random() * colors.length) | 0],
+    a: Math.random() * Math.PI,
+  }));
+  const start = performance.now();
+  const frame = (t) => {
+    ctx.clearRect(0, 0, innerWidth, innerHeight);
+    for (const p of parts) {
+      p.vy += 0.45;
+      p.x += p.vx;
+      p.y += p.vy;
+      p.a += 0.2;
+      ctx.save();
+      ctx.translate(p.x, p.y);
+      ctx.rotate(p.a);
+      ctx.fillStyle = p.c;
+      ctx.fillRect(-p.r / 2, -p.r / 2, p.r, p.r * 1.6);
+      ctx.restore();
+    }
+    if (t - start < 2200) requestAnimationFrame(frame);
+    else ctx.clearRect(0, 0, innerWidth, innerHeight);
+  };
+  requestAnimationFrame(frame);
+}
+
+updatePrizesBtn();
+route();

@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>DIBS! Pass the present. Call dibs on the last layer.</title>
+  <meta name="description" content="A live, worldwide gift drop. Catch the present, rip a layer, yeet it on before your timer runs out. Whoever rips the last layer calls DIBS on the prize.">
+  <meta property="og:title" content="DIBS! The live worldwide gift drop">
+  <meta property="og:description" content="Catch it. Rip it. Yeet it. Don't drop it. Whoever rips the last layer calls DIBS.">
+  <meta name="theme-color" content="#0b1030">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Lilita+One&family=Nunito:wght@500;700;800;900&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header class="top">
+    <a class="logo" href="/" aria-label="DIBS! home"><span class="logo-gift" aria-hidden="true">🎁</span>DIBS!</a>
+    <nav>
+      <a href="/" data-nav="play">Play</a>
+      <a href="/host" data-nav="host">Host a drop</a>
+      <a href="/how" data-nav="how">How it works</a>
+      <button class="linkish" id="myPrizesBtn" type="button" hidden>My prizes <span id="myPrizesCount"></span></button>
+    </nav>
+  </header>
+
+  <main id="app"></main>
+
+  <footer class="foot">
+    <p>Prizes in hosted drops come from the drop's host. DIBS never asks for payment or passwords and isn't affiliated with any brand a host gives away.</p>
+    <p>Your spot on the map is your city, never your exact location. <button class="linkish" id="reportBtn" type="button" hidden>Report this drop</button></p>
+    <p class="built">Runs live on Netlify Server.</p>
+  </footer>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+  <dialog id="modal" class="modal"><div id="modalBody"></div></dialog>
+  <canvas id="confetti" aria-hidden="true"></canvas>
+
+  <script src="https://cdn.jsdelivr.net/npm/d3-array@3.2.4/dist/d3-array.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/d3-geo@3.1.1/dist/d3-geo.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/topojson-client@3.1.0/dist/topojson-client.min.js"></script>
+  <script type="module" src="/app.js"></script>
+</body>
+</html>
