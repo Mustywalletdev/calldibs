@@ -847,18 +847,14 @@ function drawPlayers() {
   if (!m || !r) return;
   const proj = m.projection;
 
-  // past presents
-  m.gOld.replaceChildren(...(r.trail || []).map((t) => s("path", { class: "trail-old", d: m.path({ type: "LineString", coordinates: t.path.map((p) => [p.lon, p.lat]) }) })));
-
-  // current present's journey
+  // Keep the map clean: only the present's last hop, so you can see where it just came from.
+  m.gOld.replaceChildren();
   const pr = r.present;
   const pts = pr?.path ?? [];
   const kids = [];
-  if (pts.length > 1) kids.push(s("path", { class: "trail", d: m.path({ type: "LineString", coordinates: pts.map((p) => [p.lon, p.lat]) }) }));
-  for (const p of pts) {
-    if (p.kind !== "drop") continue;
-    const [x, y] = proj([p.lon, p.lat]);
-    kids.push(s("path", { class: "drop-x", d: `M${x - 5},${y - 5}L${x + 5},${y + 5}M${x + 5},${y - 5}L${x - 5},${y + 5}` }));
+  if (pts.length > 1 && !pr.done) {
+    const last = pts.slice(-2).map((p) => [p.lon, p.lat]);
+    kids.push(s("path", { class: "trail", d: m.path({ type: "LineString", coordinates: last }) }));
   }
   m.gTrail.replaceChildren(...kids);
 
