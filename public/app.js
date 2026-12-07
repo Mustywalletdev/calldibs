@@ -1227,7 +1227,7 @@ function renderHow() {
       h("ol", {},
         h("li", { text: "A present drops onto the map and lands on someone." }),
         h("li", { text: "When it's yours, you have 8 seconds. Each tap of RIP tears off one layer (one rip every 1.3 seconds)." }),
-        h("li", { text: "Nobody knows how many layers a present has (7 to 14). Whoever rips the last one calls DIBS and gets the prize inside." }),
+        h("li", { text: "Nobody knows how many layers a present has (5 to 16, depending on the kind of present). Whoever rips the last one calls DIBS and gets the prize inside." }),
         h("li", { text: "Yeet it on before your 8 seconds are up, to anyone on the map or to someone random. You can't pass it straight back." }),
         h("li", { text: "Run out of time and you drop it: you're out until the next present, and your streak resets." }),
       ),
