@@ -294,20 +294,15 @@ function onMessage(m) {
   } else if (m.t === "layer") {
     onLayer(m);
   } else if (m.t === "dropped") {
-    const mine = m.pid === game.pid;
+    if (m.pid !== game.pid) return; // other people's drops are in the feed
     if (m.why === "boom") {
       sfx.boom();
-      flash(mine ? ["💥 BOOM!", m.saved ? "💖 Second Chance saved you" : "It blew up in your hands. You're out."] : `💥 It blew up on ${m.name}!`, "bad", 2600);
-      if (mine) shakeScreen("boom");
+      flash(["💥 BOOM!", m.saved ? "💖 Second Chance saved you" : "It blew up in your hands. You're out."], "bad", 2600);
+      shakeScreen("boom");
     } else if (m.saved) {
       sfx.shield();
-      flash(mine ? ["💖 Second Chance!", "You dropped it but you're still in"] : `💖 ${m.name} got a Second Chance`, "good", 2200);
+      flash(["💖 Second Chance!", "You dropped it but you're still in"], "good", 2200);
     }
-  } else if (m.t === "power") {
-    if (m.pid === game.pid) return;
-    sfx.power();
-    const pw = POWERS[m.id];
-    if (pw) flash(`${pw.emoji} ${m.name} used ${pw.label}`, "power", 1600);
   } else if (m.t === "earned") {
     const pw = POWERS[m.id];
     if (!pw) return;
@@ -320,7 +315,7 @@ function onMessage(m) {
   } else if (m.t === "spawn") {
     sfx.spawn();
     const t = typeOf(m.type);
-    if ((m.type?.id ?? m.type) !== "normal") flash([`${t.emoji} ${t.label.toUpperCase()}!`, t.blurb], m.type?.id ?? m.type, 3000);
+    if (["golden", "cursed"].includes(m.type?.id ?? m.type)) flash([`${t.emoji} ${t.label.toUpperCase()}!`, t.blurb], m.type?.id ?? m.type, 3000);
   } else if (m.t === "nope") {
     game.pendingPeel = false;
     const text = NOPE[m.error];
@@ -339,18 +334,19 @@ function onMessage(m) {
 function onLayer(m) {
   const fx = EFFECTS[m.effect];
   if (!fx || m.effect === "prize") return;
-  const mine = m.pid === game.pid;
+  if (m.pid !== game.pid) return; // other people's rips are in the feed
+  const mine = true;
   if (m.blocked) {
     sfx.shield();
     flash.mine = mine;
-    flash(mine ? [`🛡️ BLOCKED ${fx.emoji}`, `Your shield ate the ${fx.label.replace("!", "").toLowerCase()} layer`] : `🛡️ ${m.name}'s shield blocked ${fx.emoji}`, "good", 1800);
+    flash([`🛡️ BLOCKED ${fx.emoji}`, `Your shield ate the ${fx.label.replace("!", "").toLowerCase()} layer`], "good", 1800);
     return;
   }
   if (m.effect === "normal") return; // the rip sound already played
   if (m.effect === "explosive") return; // "dropped" handles the boom
   sfx[m.effect]?.();
   flash.mine = mine;
-  flash(mine ? [`${fx.emoji} ${fx.label}`, fx.text] : `${fx.emoji} ${m.name} ripped a ${fx.label.replace("!", "").toLowerCase()} layer`, fx.bad ? "bad" : "good", mine ? 1700 : 1300);
+  flash([`${fx.emoji} ${fx.label}`, fx.text], fx.bad ? "bad" : "good", 1700);
   if (mine && m.effect === "sticky") shakeScreen();
   if (mine) buzz(m.effect === "heavy" ? 200 : 80);
 }
@@ -475,15 +471,35 @@ function renderWorld() {
   if (!box || !w) return;
   const pct = Math.min(100, Math.round((w.points / w.goal) * 100));
   const boost = Math.ceil((w.boostIn || 0) / 1000);
-  if (!sameSig(box, `${pct}:${w.continents.join()}:${w.tours}:${boost > 0}`)) return;
-  box.title = "Around the World: pass the present across countries and continents. A full meter gives everyone online a power.";
+  const open = !!game.wmOpen;
+  if (!sameSig(box, `${pct}:${w.continents.join()}:${w.tours}:${boost > 0}:${open}`)) return;
+  if (!box.dataset.wired) {
+    box.dataset.wired = "1";
+    box.setAttribute("role", "button");
+    box.setAttribute("tabindex", "0");
+    const toggle = () => {
+      game.wmOpen = !game.wmOpen;
+      renderWorld();
+    };
+    box.addEventListener("click", toggle);
+    box.addEventListener("keydown", (e) => (e.key === "Enter" || e.key === " ") && (e.preventDefault(), toggle()));
+  }
+  box.classList.toggle("open", open);
+  box.classList.toggle("boost", boost > 0);
+  box.title = "Around the World. Tap for details.";
+  box.setAttribute("aria-label", `Around the World meter, ${pct}% full`);
   box.replaceChildren(
-    h("div", { class: "wm-head" },
-      h("b", { text: "🌍 Around the World" }),
-      h("span", { text: boost > 0 ? "⏱️ +3s holds!" : `${pct}%${w.tours ? ` · tour ${w.tours + 1}` : ""}` }),
+    h("div", { class: "wm-line" },
+      h("span", { class: "wm-globe", text: boost > 0 ? "⏱️" : "🌍" }),
+      h("div", { class: "wm-bar" }, h("div", { style: `width:${pct}%` })),
     ),
-    h("div", { class: "wm-bar" }, h("div", { style: `width:${pct}%` })),
-    h("div", { class: "wm-conts" }, CONTINENTS.map(([code, name]) => h("span", { class: w.continents.includes(code) ? "on" : "", title: name, text: code }))),
+    open
+      ? h("div", { class: "wm-more" },
+          h("b", { text: boost > 0 ? "World Tour! +3s on every catch" : `Around the World · ${pct}%` }),
+          h("p", { text: "Pass the present to new countries and continents to fill it. When it's full, everyone online gets a power." }),
+          h("div", { class: "wm-conts" }, CONTINENTS.map(([code, name]) => h("span", { class: w.continents.includes(code) ? "on" : "", title: name, text: code }))),
+        )
+      : null,
   );
 }
 
@@ -568,7 +584,6 @@ function renderYou() {
       h("span", { class: "chip", text: `🏆 best ${self?.best ?? 0}` }),
     ),
     powersOn ? powerBar(self, null) : null,
-    powersOn && !heldCount(self) ? h("p", { class: "small muted", style: "margin:6px 0 0", text: "Make 3 clean passes in a row to earn a power." }) : null,
     hideToggle(),
     h("p", { class: "small muted", style: "margin:10px 0 0" }, "Not you? ", h("button", { class: "linkish", type: "button", onclick: () => {
       store.set("dibs:name", null);
@@ -641,7 +656,7 @@ function powerBar(self, pr) {
   if (!pw) return null;
   const holding = !!pr;
   const items = Object.entries(POWERS).filter(([id]) => pw[id] > 0);
-  if (!items.length) return holding ? null : h("div", { class: "powers empty" }, h("span", { class: "small muted", text: "Powers: none yet" }));
+  if (!items.length) return null;
   return h("div", { class: "powers" }, items.map(([id, p]) => {
     const n = pw[id];
     const why =
