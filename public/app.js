@@ -531,7 +531,7 @@ function renderYou() {
   if (!game.joined || !name) {
     if (!sameSig(box, `join:${game.wantsJoin && name}:${r?.drop?.kind}`)) return;
     box.className = "card";
-    const input = h("input", { type: "text", maxlength: "16", placeholder: "Your name", value: name || "", "aria-label": "Your name", autocomplete: "nickname" });
+    const input = h("input", { type: "text", maxlength: "16", placeholder: "Your name", value: name || store.get("dibs:lastName") || "", "aria-label": "Your name", autocomplete: "nickname" });
     const go = () => {
       const v = input.value.trim().replace(/\s+/g, " ");
       if (!v) return input.focus();
@@ -585,10 +585,11 @@ function renderYou() {
     ),
     powersOn ? powerBar(self, null) : null,
     hideToggle(),
-    h("p", { class: "small muted", style: "margin:10px 0 0" }, "Not you? ", h("button", { class: "linkish", type: "button", onclick: () => {
+    h("p", { class: "small muted", style: "margin:10px 0 0" }, h("button", { class: "linkish", type: "button", onclick: () => {
+      store.set("dibs:lastName", name);
       store.set("dibs:name", null);
       location.reload();
-    } }, "Change name")),
+    } }, "✏️ Edit name")),
   );
 }
 
