@@ -214,6 +214,8 @@ kbd { background: var(--bg2); border: 1px solid var(--line); border-bottom-width
   .row2 { grid-template-columns: 1fr; }
   .joinform { flex-direction: column; }
   .hud .chip { font-size: 12px; padding: 4px 9px; }
+  .hero p, .hero .steps { display: none; }
+  .hero h1 { font-size: 30px; }
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }

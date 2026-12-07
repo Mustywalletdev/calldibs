@@ -16,5 +16,8 @@
     "@netlify/blobs": "^11.1.12",
     "@netlify/server": "^0.1.6",
     "ws": "^8.23.1"
+  },
+  "devDependencies": {
+    "netlify-cli": "^27.23.0"
   }
 }

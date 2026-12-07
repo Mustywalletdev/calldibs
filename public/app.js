@@ -215,6 +215,7 @@ function onMessage(m) {
     const mine = game.room?.players?.some((p) => p.pid === game.pid && p.name === w.name) && !w.elf;
     if (!mine) toast(`🎉 ${w.name} called DIBS on "${w.label}" in ${w.city}! (${w.layers} layers, ${w.hops} catches)`, 5000);
     burst(mine ? 220 : 60);
+    if (game.adminKey) setTimeout(() => loadAdmin(), 500);
   } else if (m.t === "prize") {
     saveClaim(m.claim);
     showPrize(m.claim, true);
