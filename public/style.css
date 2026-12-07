@@ -1,4 +1,13 @@
+/* Country flag emoji for Windows, which ships no flag glyphs. Only flag code points use this font. */
+@font-face {
+  font-family: "Twemoji Country Flags";
+  unicode-range: U+1F1E6-1F1FF, U+1F3F4, U+E0062-E0063, U+E0065, U+E0067, U+E006C, U+E006E, U+E0073-E0074, U+E0077, U+E007F;
+  src: url("https://cdn.jsdelivr.net/npm/country-flag-emoji-polyfill@0.1.8/dist/TwemojiCountryFlags.woff2") format("woff2");
+  font-display: swap;
+}
+
 :root {
+  --bot: #2ee59d;
   --bg: #0b1030;
   --bg2: #111842;
   --panel: #151d4d;
@@ -14,8 +23,8 @@
   --land: #1f2a6b;
   --land-line: #2f3c88;
   --radius: 18px;
-  --display: "Lilita One", "Arial Rounded MT Bold", system-ui, sans-serif;
-  --body: "Nunito", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --display: "Twemoji Country Flags", "Lilita One", "Arial Rounded MT Bold", system-ui, sans-serif;
+  --body: "Twemoji Country Flags", "Nunito", system-ui, -apple-system, "Segoe UI", sans-serif;
   color-scheme: dark;
 }
 
@@ -77,7 +86,7 @@ main { flex: 1; width: 100%; max-width: 1400px; margin: 0 auto; padding: 16px 20
 .trail-old { fill: none; stroke: rgba(255, 204, 51, .16); stroke-width: 1.2; }
 .trail { fill: none; stroke: var(--red2); stroke-width: 2; stroke-dasharray: 5 5; opacity: .85; }
 .p-dot { stroke: rgba(0,0,0,.35); stroke-width: 1; transition: r .2s; }
-.p-elf { fill: var(--green); }
+.p-elf { fill: var(--bot); }
 .p-human { fill: var(--blue); }
 .p-me { fill: var(--gold); stroke: #fff; stroke-width: 2; }
 .p-out { fill: #59608a; }
@@ -189,6 +198,35 @@ kbd { background: var(--bg2); border: 1px solid var(--line); border-bottom-width
 .prose h2 { font-family: var(--display); font-weight: 400; font-size: 26px; margin: 26px 0 8px; }
 .prose li { margin: 6px 0; }
 
+/* ---------- themes ---------- */
+body[data-theme="classic"] { --bot: #9fb0ff; --red: #5b6cff; --red2: #8c99ff; }
+body[data-theme="classic"] .btn-go { box-shadow: 0 4px 0 #3442c4; }
+body[data-theme="party"] { --bot: #ff7ad9; --red: #ff3bbd; --red2: #ff8ad8; --gold: #ffe14d; }
+body[data-theme="party"] .btn-go { box-shadow: 0 4px 0 #b3207f; }
+body[data-theme="holiday"] .mapwrap::after {
+  content: ""; position: absolute; inset: 0; pointer-events: none; opacity: .5;
+  background-image: radial-gradient(2px 2px at 20px 30px, #fff, transparent), radial-gradient(1.5px 1.5px at 90px 120px, #fff, transparent), radial-gradient(2px 2px at 160px 60px, #fff, transparent), radial-gradient(1px 1px at 230px 170px, #fff, transparent);
+  background-size: 260px 220px; animation: snow 14s linear infinite;
+}
+body[data-theme="party"] .mapwrap::after {
+  content: ""; position: absolute; inset: 0; pointer-events: none; opacity: .35;
+  background-image: radial-gradient(3px 3px at 30px 40px, #ff3bbd, transparent), radial-gradient(3px 3px at 120px 90px, #ffe14d, transparent), radial-gradient(3px 3px at 200px 150px, #5cc8ff, transparent);
+  background-size: 240px 200px; animation: snow 9s linear infinite;
+}
+@keyframes snow { from { background-position: 0 0; } to { background-position: 40px 220px; } }
+
+.themes { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.themecard { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; text-align: left; padding: 10px; border-radius: 14px; background: var(--bg2); border: 2px solid var(--line); }
+.themecard.on { border-color: var(--gold); box-shadow: 0 0 0 3px rgba(255,204,51,.2); }
+.themecard small { color: var(--muted); font-weight: 700; font-size: 12px; }
+.themeemoji { font-size: 26px; }
+
+.coach { background: rgba(255, 204, 51, .1); border: 1px dashed var(--gold); border-radius: 12px; padding: 10px 12px; margin-top: 12px; font-size: 14px; font-weight: 700; }
+.coach ol { margin: 6px 0 0; padding-left: 20px; }
+.coach li { margin: 2px 0; }
+
+.mute { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 4px 8px; font-size: 16px; line-height: 1; }
+
 .foot { border-top: 1px solid var(--line); padding: 16px 20px 26px; color: var(--muted); font-size: 13px; text-align: center; }
 .foot p { margin: 4px 0; }
 .foot .built { font-weight: 800; }
@@ -212,6 +250,7 @@ kbd { background: var(--bg2); border: 1px solid var(--line); border-bottom-width
   .top nav { gap: 10px; font-size: 14px; }
   .targets { grid-template-columns: 1fr; }
   .row2 { grid-template-columns: 1fr; }
+  .themes { grid-template-columns: 1fr; }
   .joinform { flex-direction: column; }
   .hud .chip { font-size: 12px; padding: 4px 9px; }
   .hero p, .hero .steps { display: none; }

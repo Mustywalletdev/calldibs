@@ -2,7 +2,7 @@
 // All of this lives in the memory of the single Netlify Server instance, which is
 // what lets every player see the same present at the same moment.
 import { randomUUID, randomBytes } from "node:crypto";
-import { CITIES, ELF_NAMES } from "./cities.mjs";
+import { CITIES, themeOf } from "./cities.mjs";
 import { setJSON } from "./store.mjs";
 
 export const HOLD_MS = 8000; // time you get before you drop it
@@ -43,14 +43,15 @@ export class Room {
   // ---------- players ----------
 
   addElves() {
+    const theme = themeOf(this.drop.theme);
     const cities = [...CITIES].sort(() => Math.random() - 0.5);
-    const names = [...ELF_NAMES].sort(() => Math.random() - 0.5);
+    const names = [...theme.names].sort(() => Math.random() - 0.5);
     for (let i = 0; i < ELF_COUNT; i++) {
       const c = cities[i % cities.length];
       const pid = `elf-${i}`;
       this.players.set(pid, {
         pid,
-        name: `Elf ${names[i % names.length]}`,
+        name: `${theme.label === "Party bot" ? "" : `${theme.label} `}${names[i % names.length]}`,
         city: c.city,
         cc: c.cc,
         lat: c.lat + (Math.random() - 0.5) * 0.6,
@@ -86,15 +87,17 @@ export class Room {
     this.queueBroadcast();
   }
 
-  join(socket, { pid, name, geo }) {
+  join(socket, { pid, name, geo, hidden }) {
     this.watchers.delete(socket);
     let p = this.players.get(pid);
     if (p && !p.elf) {
       if (name) p.name = name;
+      if (!!hidden !== !!p.hidden) this.applyGeo(p, hidden);
       if (p.leaveTimer) clearTimeout(p.leaveTimer);
       p.leaveTimer = null;
     } else {
-      p = { pid, name, city: geo.city, cc: geo.cc, lat: geo.lat, lon: geo.lon, elf: false, sockets: new Set(), out: false, streak: 0, best: 0 };
+      p = { pid, name, realGeo: geo, elf: false, sockets: new Set(), out: false, streak: 0, best: 0 };
+      this.applyGeo(p, hidden);
       this.players.set(pid, p);
       this.log(`${p.name} joined from ${p.city}`, "join");
     }
@@ -103,6 +106,20 @@ export class Room {
     if (this.present && !this.present.holderId && !this.present.done && this.drop.status === "live") this.give(p.pid, null, "catch");
     this.queueBroadcast();
     return p;
+  }
+
+  // "Hide my city": show the player as Somewhere on Earth at a random spot.
+  applyGeo(p, hidden) {
+    p.hidden = !!hidden;
+    const g = hidden ? { city: "Somewhere on Earth", cc: "", lat: randInt(-40, 60) + Math.random(), lon: randInt(-170, 170) + Math.random() } : p.realGeo;
+    Object.assign(p, { city: g.city, cc: g.cc, lat: g.lat, lon: g.lon });
+  }
+
+  setHidden(pid, hidden) {
+    const p = this.players.get(pid);
+    if (!p || p.elf || p.hidden === !!hidden) return;
+    this.applyGeo(p, hidden);
+    this.queueBroadcast();
   }
 
   leave(socket, pid) {
@@ -291,7 +308,7 @@ export class Room {
 
     if (!p.elf) {
       const token = randomBytes(18).toString("base64url");
-      const claim = { token, dropId: this.drop.id, dropTitle: this.drop.title, host: this.drop.host, prize, winner: p.name, at: Date.now() };
+      const claim = { token, dropId: this.drop.id, dropTitle: this.drop.title, host: this.drop.host, prize, winner: p.name, city: p.city, layers: pr.total, hops: pr.hops, at: Date.now() };
       for (const s of p.sockets) send(s, { t: "prize", claim });
       await setJSON("claims", token, claim);
     }
@@ -398,14 +415,14 @@ export class Room {
     for (const p of this.players.values()) {
       if (!p.elf && !p.sockets.size) continue;
       if (p.elf && !this.drop.elves) continue;
-      players.push({ pid: p.pid, name: p.name, city: p.city, cc: p.cc, lat: p.lat, lon: p.lon, elf: p.elf, out: p.out, streak: p.streak, best: p.best });
+      players.push({ pid: p.pid, name: p.name, city: p.city, cc: p.cc, lat: p.lat, lon: p.lon, elf: p.elf, hidden: !!p.hidden, out: p.out, streak: p.streak, best: p.best });
     }
     const prizesLeft = this.prizesLeft();
     const upcoming = this.drop.kind === "demo" ? [] : this.drop.prizes.filter((x) => !x.claimedBy).slice(0, 8).map((x) => x.label);
     return {
       t: "room",
       now,
-      drop: { id: this.drop.id, title: this.drop.title, host: this.drop.host, kind: this.drop.kind, status: this.drop.status, prizesLeft, upcoming, elves: this.drop.elves },
+      drop: { id: this.drop.id, title: this.drop.title, host: this.drop.host, kind: this.drop.kind, status: this.drop.status, prizesLeft, upcoming, elves: this.drop.elves, theme: this.drop.theme ?? "holiday", bot: (({ label, plural, emoji }) => ({ label, plural, emoji }))(themeOf(this.drop.theme)) },
       players,
       present: pr
         ? {

@@ -56,6 +56,7 @@ function publicDrop(room) {
     kind: d.kind,
     status: d.status,
     elves: d.elves,
+    theme: d.theme ?? "holiday",
     prizesLeft: room.prizesLeft(),
     total: d.kind === "demo" ? null : d.prizes.length,
     upcoming: d.kind === "demo" ? [] : d.prizes.filter((p) => !p.claimedBy).map((p) => p.label),

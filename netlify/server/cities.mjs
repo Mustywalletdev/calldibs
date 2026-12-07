@@ -22,7 +22,32 @@ export const CITIES = [
   { city: "Manila", cc: "PH", lat: 14.6, lon: 120.98 },
 ];
 
-export const ELF_NAMES = [
-  "Pip", "Jingle", "Tinsel", "Sprout", "Nutmeg", "Bramble", "Clove", "Holly",
-  "Figgy", "Pudding", "Sleet", "Biscuit", "Twinkle", "Marzipan", "Snickerdoodle", "Gumdrop",
-];
+// The bots that keep a quiet map moving. Hosts pick the theme; the demo drop is Holiday.
+export const THEMES = {
+  holiday: {
+    label: "Elf",
+    plural: "elves",
+    emoji: "🧝",
+    names: ["Pip", "Jingle", "Tinsel", "Sprout", "Nutmeg", "Bramble", "Clove", "Holly", "Figgy", "Pudding", "Sleet", "Biscuit", "Twinkle", "Marzipan", "Snickerdoodle", "Gumdrop"],
+  },
+  classic: {
+    label: "Courier",
+    plural: "couriers",
+    emoji: "📦",
+    names: ["Dash", "Parcel", "Swift", "Rocket", "Zip", "Bolt", "Comet", "Scout", "Ace", "Jet", "Nova", "Pixel", "Sprint", "Relay", "Hopper", "Express"],
+  },
+  party: {
+    label: "Party bot",
+    plural: "party bots",
+    emoji: "🎈",
+    names: ["Confetti", "Disco", "Sparkle", "Bubbles", "Glitter", "Boom", "Fizz", "Groove", "Neon", "Popcorn", "Streamer", "Funk", "Bop", "Jelly", "Zappy", "Twirl"],
+  },
+};
+
+export function defaultTheme(date = new Date()) {
+  return date.getUTCMonth() === 11 ? "holiday" : "classic";
+}
+
+export function themeOf(name) {
+  return THEMES[name] ?? THEMES.holiday;
+}

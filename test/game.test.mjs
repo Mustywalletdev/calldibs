@@ -110,3 +110,21 @@ test("host drop: create, play to the win, claim the prize", async () => {
   a.ws.close();
   b.ws.close();
 });
+
+test("themes and hide my city", async () => {
+  const res = await fetch(`${base}/api/drops`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ title: "Party drop", host: "Tester", elves: true, theme: "party", prizes: [{ type: "code", label: "Code", code: "X1" }] }),
+  });
+  const { id } = await res.json();
+  const a = client(id, "Ada");
+  await a.ready;
+  assert.ok(await a.until((c) => c.room.drop.bot?.label === "Party bot" && c.room.players.some((p) => p.elf)), "party bots");
+  assert.equal(a.room.drop.theme, "party");
+  a.send({ t: "hide", on: true });
+  assert.ok(await a.until((c) => c.room.players.find((p) => p.pid === c.pid)?.city === "Somewhere on Earth"), "city hidden");
+  a.send({ t: "hide", on: false });
+  assert.ok(await a.until((c) => { const me = c.room.players.find((p) => p.pid === c.pid); return me && me.city !== "Somewhere on Earth"; }), "city back");
+  a.ws.close();
+});

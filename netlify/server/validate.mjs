@@ -80,5 +80,6 @@ export function cleanDrop(body) {
     if (error) return { error };
     prizes.push(prize);
   }
-  return { drop: { title, host, elves: body?.elves !== false, prizes } };
+  const theme = ["holiday", "classic", "party"].includes(body?.theme) ? body.theme : null;
+  return { drop: { title, host, elves: body?.elves !== false, theme, prizes } };
 }

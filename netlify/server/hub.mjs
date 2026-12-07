@@ -3,6 +3,7 @@ import { Room, send, newId, newKey } from "./room.mjs";
 import { getJSON, setJSON } from "./store.mjs";
 import { cleanName } from "./validate.mjs";
 import { randomGeo, normalizeGeo } from "./geo.mjs";
+import { defaultTheme } from "./cities.mjs";
 
 const rooms = new Map();
 const loading = new Map();
@@ -11,7 +12,7 @@ const MAX_SOCKETS_PER_IP = 8;
 const MAX_ROOM_PLAYERS = 180;
 
 function demoDrop() {
-  return { id: "demo", title: "The Worldwide Demo Drop", host: "DIBS elves", kind: "demo", elves: true, status: "live", prizes: [], winners: [] };
+  return { id: "demo", title: "The Worldwide Demo Drop", host: "DIBS elves", kind: "demo", elves: true, theme: "holiday", status: "live", prizes: [], winners: [] };
 }
 
 export async function getRoom(id) {
@@ -48,6 +49,7 @@ export async function createDrop(clean) {
     host: clean.host,
     kind: "host",
     elves: clean.elves,
+    theme: clean.theme ?? defaultTheme(),
     status: "live",
     prizes: clean.prizes.map((p, i) => ({ ...p, i })),
     winners: [],
@@ -111,8 +113,8 @@ export function connect(ws, req, url, serverGeo, ip) {
       if (!pid) return send(ws, { t: "error", error: "bad_player" });
       if (!name) return send(ws, { t: "error", error: "bad_name" });
       const geo = serverGeo ?? normalizeGeo(msg.geo) ?? randomGeo();
-      player = room.join(ws, { pid, name, geo });
-      send(ws, { t: "welcome", pid, city: player.city, cc: player.cc });
+      player = room.join(ws, { pid, name, geo, hidden: msg.hide === true });
+      send(ws, { t: "welcome", pid, city: player.city, cc: player.cc, hidden: player.hidden });
       send(ws, room.snapshot());
       return;
     }
@@ -123,6 +125,9 @@ export function connect(ws, req, url, serverGeo, ip) {
     } else if (msg.t === "pass") {
       const r = room.pass(player.pid, typeof msg.to === "string" ? msg.to : "random");
       if (r.error) send(ws, { t: "nope", error: r.error });
+    } else if (msg.t === "hide") {
+      room.setHidden(player.pid, msg.on === true);
+      send(ws, { t: "welcome", pid: player.pid, city: player.city, cc: player.cc, hidden: player.hidden });
     } else if (msg.t === "sync") {
       send(ws, room.snapshot());
     }
